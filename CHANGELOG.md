@@ -6,6 +6,14 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
+Requires `go.laravel.com` v0.3.0 for `laraveljsroutes` and `github.com/bowerbird-si/goblade` v0.8.2 for `bladejsroutes`. The root `jsroutes` package uses only the Go standard library.
+
 ### Added
 
-- The package scaffold.
+- Framework-free `jsroutes` core package implementing `tightenco/ziggy` v2.7.0 route payload serialization, fail-closed `Only`/`Except`/group wildcard filtering, route deduplication, HTML `<script>`-safe JSON escaping, strict CSP3 nonce validation, ES module and TypeScript declaration file generation with `os.Root`-confined atomic writes, and `RouteCache`.
+- Bundled upstream `ziggy-js` v2.7.0 UMD runtime (`dist/route.umd.js`, bundling `qs-esm` v8.0.2) and TypeScript definitions (`src/js/index.d.ts`), verified and synced via `scripts/sync-ziggy-js.py`.
+- `laraveljsroutes` adapter for `go.laravel.com` v0.3.0 with route table extraction, config/env loading, request-aware `ToJSON` and `html/template` helpers, and the `ziggy:generate` CLI command.
+- `bladejsroutes` adapter registering the `@routes` directive with `goblade`.
+- Conformance test suite verified against 45 PHP parity fixtures from `tightenco/ziggy` v2.7.0 (32 covered and 4 diverged of 36 abilities) plus 5 Go fuzz targets.
