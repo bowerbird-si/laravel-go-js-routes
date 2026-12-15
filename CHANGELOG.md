@@ -6,6 +6,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Changed
+
+- Declared the combined `MIT AND BSD-3-Clause` licence in `kit.toml` and `README.md`, and shipped `LICENSES/BSD-3-Clause.txt` alongside `NOTICE` for the `qs-esm` v8.0.2 code bundled inside `assets/route.umd.js`.
+
 ## [0.1.0] - 2026-12-15
 
 Requires `go.laravel.com` v0.3.0 for `laraveljsroutes` and `github.com/bowerbird-si/goblade` v0.8.2 for `bladejsroutes`. The root `jsroutes` package uses only the Go standard library.
