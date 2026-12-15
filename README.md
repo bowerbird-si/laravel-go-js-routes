@@ -4,12 +4,9 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-js-routes/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-js-routes/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-js-routes/blob/main/docs/index.md) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2045%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
-Go port of [`tightenco/ziggy`](https://github.com/tighten/ziggy): export named Laravel routes and the route() helper to JavaScript. Community package, not affiliated with Laravel.
+Go port of [`tightenco/ziggy`](https://github.com/tighten/ziggy): export named Laravel routes and the `route()` helper to JavaScript.
 
-It aims to produce the same output as the PHP package on Laravel for Go, and is tested against fixtures
-that PHP itself generates.
-
-**Status:** in development, not released yet.
+It produces matching route JSON, inline `<script>` blocks with CSP nonces, ES modules, and TypeScript declarations on Laravel for Go, tested against fixtures that PHP itself generates.
 
 ## Quick start
 
@@ -23,17 +20,35 @@ package jsroutes_test
 import (
 	"fmt"
 
-	"github.com/bowerbird-si/laravel-go-js-routes"
+	jsroutes "github.com/bowerbird-si/laravel-go-js-routes"
 )
 
-// The quick start: the README shows this example, and CI runs it.
-func Example() {
-	fmt.Println(jsroutes.Version != "")
-	// Output: true
+func ExampleNew() {
+	routes := []jsroutes.Route{
+		{Name: "home", URI: "/", Methods: []string{"GET", "HEAD"}},
+		{Name: "posts.show", URI: "posts/{post:slug}", Methods: []string{"GET", "HEAD"}},
+		{Name: "admin.users", URI: "admin/users", Methods: []string{"GET", "HEAD"}},
+	}
+
+	cfg := jsroutes.Config{
+		URL:    "https://example.com",
+		Except: []string{"admin.*"},
+	}
+
+	z, err := jsroutes.New(routes, jsroutes.WithConfig(cfg))
+	if err != nil {
+		panic(err)
+	}
+
+	jsonOut, err := z.ToJSON()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(jsonOut)
 }
 ```
 
-The same code is in [`example_test.go`](example_test.go); CI compiles it, and runs it when it has an `// Output:` line.
+The same code is in [`example_test.go`](example_test.go) (CI compiles and runs it). See [`laraveljsroutes/example_test.go`](laraveljsroutes/example_test.go) for Laravel for Go integration and [`bladejsroutes/example_test.go`](bladejsroutes/example_test.go) for the `goblade` `@routes` directive.
 
 ## PHP parity
 
@@ -49,7 +64,12 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
+- **`filter.only_and_except_conflict`:** Returns `jsroutes.ErrConflictingFilters` when both `Only` and `Except` filters are configured at the same time.
+- **`filter.unconfigured_group`:** Returns `jsroutes.ErrUnknownGroup` when a requested group is not defined in `Config.Groups`, and matches zero routes for a non-nil empty `Only` slice or an empty group.
+- **`payload.implicit_eloquent_bindings`:** Go has no PHP Eloquent reflection; declare route model binding keys explicitly via `{param:field}` URI segments or `Route.Bindings`.
+- **`payload.folio_routes`:** Laravel Folio is a PHP-only page-based routing package with no Go equivalent; pass page routes as regular `jsroutes.Route` entries.
+- **Empty route collections and TypeScript declarations:** Empty `routes` serialize as `{}` (a JSON object) and empty `ziggy.d.ts` emits `interface RouteList {}`.
+- **Per-render merge state:** `BladeRouteGenerator` and `bladejsroutes.WithRenderState` scope `@routes` merge tracking per render rather than using process-global mutable state.
 
 ## Installation and configuration
 
@@ -64,13 +84,14 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-js-routes/blob/main/d
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-33 tests · 45 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+34 tests · 45 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
 ## Related packages
 
 - [`laravel-rust-js-routes`](https://github.com/bowerbird-si/laravel-rust-js-routes): the Rust version of this package.
+- [`goblade`](https://github.com/bowerbird-si/goblade) ([docs](https://oss.bowerbird.si/goblade/)): blade template engine for Laravel for Go.
 <!-- /kit:related -->
 
 ## Contributing
@@ -82,7 +103,9 @@ sure, open an issue first.
 
 ## Credits
 
-Based on [tightenco/ziggy](https://github.com/tighten/ziggy). Its licence notice is in [NOTICE](NOTICE).
+Based on [tightenco/ziggy](https://github.com/tighten/ziggy) v2.7.0 (MIT) and bundles the unmodified
+[`ziggy-js`](https://github.com/tighten/ziggy) v2.7.0 (`dist/route.umd.js`) JavaScript helper via
+`scripts/sync-ziggy-js.py`. Its licence notice is in [NOTICE](NOTICE).
 
 ## Status and licence
 
