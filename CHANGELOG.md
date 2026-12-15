@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
 ### Changed
 
 - Declared the combined `MIT AND BSD-3-Clause` licence in `kit.toml` and `README.md`, and shipped `LICENSES/BSD-3-Clause.txt` alongside `NOTICE` for the `qs-esm` v8.0.2 code bundled inside `assets/route.umd.js`.
