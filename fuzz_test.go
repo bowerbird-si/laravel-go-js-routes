@@ -1,6 +1,7 @@
 package jsroutes_test
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -87,6 +88,38 @@ func FuzzResolveURL(f *testing.F) {
 			lower := strings.ToLower(resolved)
 			if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "data:") {
 				t.Fatalf("ResolveURL accepted dangerous scheme: %q", resolved)
+			}
+		}
+	})
+}
+
+func FuzzGenerateFilesPath(f *testing.F) {
+	f.Add("resources/js/ziggy.js", "")
+	f.Add("../escape.js", "")
+	f.Add("/resources/js/custom.ts", "resources/js/custom.d.ts")
+	f.Add("resources/js/same.js", "resources/js/same.js")
+	f.Add("a\\..\\..\\b.js", "")
+
+	f.Fuzz(func(t *testing.T, path, typesPath string) {
+		base := t.TempDir()
+		res, err := jsroutes.GenerateFiles(
+			base,
+			[]jsroutes.Route{{Name: "home", URI: "/", Methods: []string{"GET", "HEAD"}}},
+			jsroutes.Config{URL: "https://example.test"},
+			jsroutes.GenerateFilesOptions{
+				Path:      path,
+				TypesPath: typesPath,
+			},
+		)
+		if err != nil {
+			return
+		}
+		for _, written := range []string{res.JSPath, res.TypesPath} {
+			if written == "" {
+				continue
+			}
+			if !strings.HasPrefix(written, base+string(filepath.Separator)) {
+				t.Fatalf("wrote outside baseDir: %q not under %q", written, base)
 			}
 		}
 	})

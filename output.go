@@ -9,8 +9,9 @@ import (
 
 // ValidateNonce checks that nonce is safe to place in an HTML script nonce="..."
 // attribute. An empty string is valid (meaning no nonce attribute is emitted).
-// Non-empty nonces must be valid UTF-8 and contain no control characters,
-// whitespace, or HTML attribute/tag metacharacters.
+// Non-empty nonces must consist exclusively of ASCII CSP3 base64 / base64url
+// token characters ([A-Za-z0-9+/=_-]), rejecting all whitespace (including
+// Unicode whitespace), C0/C1 control characters, and HTML metacharacters.
 func ValidateNonce(nonce string) error {
 	if nonce == "" {
 		return nil
@@ -18,14 +19,15 @@ func ValidateNonce(nonce string) error {
 	if !utf8.ValidString(nonce) {
 		return fmt.Errorf("%w: invalid UTF-8", ErrInvalidNonce)
 	}
-	for _, r := range nonce {
-		if r <= 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' {
-			return fmt.Errorf("%w: contains whitespace or control character", ErrInvalidNonce)
+	for i := range len(nonce) {
+		b := nonce[i]
+		if (b >= 'A' && b <= 'Z') ||
+			(b >= 'a' && b <= 'z') ||
+			(b >= '0' && b <= '9') ||
+			b == '+' || b == '/' || b == '=' || b == '_' || b == '-' {
+			continue
 		}
-		switch r {
-		case '"', '\'', '<', '>', '&', '`', '\\':
-			return fmt.Errorf("%w: contains forbidden HTML character %q", ErrInvalidNonce, r)
-		}
+		return fmt.Errorf("%w: contains disallowed character %q", ErrInvalidNonce, b)
 	}
 	return nil
 }

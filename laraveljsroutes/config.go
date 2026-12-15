@@ -24,22 +24,51 @@ var ErrInvalidEnvConfig = errors.New("laraveljsroutes: invalid environment confi
 //   - ZIGGY_SKIP_ROUTE_FUNCTION ("true"/"false")
 //   - ZIGGY_OUTPUT_PATH (default "resources/js/ziggy.js")
 //   - ZIGGY_TYPES_PATH (optional TypeScript declaration path)
+//
+// Note on blank values: go.laravel.com/config.Env treats blank values (such as
+// ZIGGY_ONLY="") as unset. To export zero routes through environment variables,
+// set ZIGGY_EXCEPT=* or ZIGGY_ONLY=, (a comma with no patterns), or pass
+// jsroutes.Config{Only: []string{}} in Go code or use LoadConfigMap.
 func LoadConfig(env *config.Env, appCfg *config.Config) (jsroutes.Config, error) {
+	return loadConfigLookup(func(key string) (string, bool) {
+		if env == nil {
+			return "", false
+		}
+		v, ok := env.Lookup(key)
+		if !ok {
+			return "", false
+		}
+		return strings.TrimSpace(v), true
+	}, appCfg)
+}
+
+// LoadConfigMap reads Ziggy settings from an explicit key-value map and appCfg,
+// preserving explicit blank values (for example vars["ZIGGY_ONLY"] == "" yields
+// a non-nil empty Only slice that matches zero routes, and combining blank
+// ZIGGY_ONLY with ZIGGY_EXCEPT returns jsroutes.ErrConflictingFilters).
+func LoadConfigMap(vars map[string]string, appCfg *config.Config) (jsroutes.Config, error) {
+	return loadConfigLookup(func(key string) (string, bool) {
+		v, ok := vars[key]
+		if !ok {
+			return "", false
+		}
+		return strings.TrimSpace(v), true
+	}, appCfg)
+}
+
+func loadConfigLookup(lookup func(string) (string, bool), appCfg *config.Config) (jsroutes.Config, error) {
 	cfg := jsroutes.DefaultConfig()
 	if appCfg != nil && appCfg.App.URL != "" {
 		cfg.URL = appCfg.App.URL
 	}
-	if env == nil {
-		return cfg, cfg.Validate()
-	}
 
-	if raw, ok := lookupTrimmed(env, "ZIGGY_ONLY"); ok {
+	if raw, ok := lookup("ZIGGY_ONLY"); ok {
 		cfg.Only = splitCSV(raw)
 	}
-	if raw, ok := lookupTrimmed(env, "ZIGGY_EXCEPT"); ok {
+	if raw, ok := lookup("ZIGGY_EXCEPT"); ok {
 		cfg.Except = splitCSV(raw)
 	}
-	if raw, ok := lookupTrimmed(env, "ZIGGY_MIDDLEWARE"); ok {
+	if raw, ok := lookup("ZIGGY_MIDDLEWARE"); ok {
 		switch strings.ToLower(raw) {
 		case "true", "1":
 			cfg.MiddlewareAll = true
@@ -49,7 +78,7 @@ func LoadConfig(env *config.Env, appCfg *config.Config) (jsroutes.Config, error)
 			cfg.MiddlewareFilter = splitCSV(raw)
 		}
 	}
-	if raw, ok := lookupTrimmed(env, "ZIGGY_SKIP_ROUTE_FUNCTION"); ok {
+	if raw, ok := lookup("ZIGGY_SKIP_ROUTE_FUNCTION"); ok {
 		switch strings.ToLower(raw) {
 		case "true", "1":
 			cfg.SkipRouteFunction = true
@@ -59,10 +88,10 @@ func LoadConfig(env *config.Env, appCfg *config.Config) (jsroutes.Config, error)
 			return jsroutes.Config{}, fmt.Errorf("%w: ZIGGY_SKIP_ROUTE_FUNCTION=%q must be true or false", ErrInvalidEnvConfig, raw)
 		}
 	}
-	if raw, ok := lookupTrimmed(env, "ZIGGY_OUTPUT_PATH"); ok && raw != "" {
+	if raw, ok := lookup("ZIGGY_OUTPUT_PATH"); ok && raw != "" {
 		cfg.OutputPath = raw
 	}
-	if raw, ok := lookupTrimmed(env, "ZIGGY_TYPES_PATH"); ok && raw != "" {
+	if raw, ok := lookup("ZIGGY_TYPES_PATH"); ok && raw != "" {
 		cfg.TypesPath = raw
 	}
 
@@ -70,16 +99,6 @@ func LoadConfig(env *config.Env, appCfg *config.Config) (jsroutes.Config, error)
 		return jsroutes.Config{}, err
 	}
 	return cfg, nil
-}
-
-func lookupTrimmed(env *config.Env, key string) (string, bool) {
-	// Read with a sentinel default so unset keys stay distinguishable from empty.
-	const sentinel = "\x00__jsroutes_unset__\x00"
-	v := env.String(key, sentinel)
-	if v == sentinel {
-		return "", false
-	}
-	return strings.TrimSpace(v), true
 }
 
 func splitCSV(raw string) []string {

@@ -1,7 +1,6 @@
 package jsroutes
 
 import (
-	"slices"
 	"sync"
 )
 
@@ -11,6 +10,10 @@ type GenerateOptions struct {
 	// Groups restricts the rendered script to one or more named groups from
 	// Config.Groups.
 	Groups []string
+
+	// HasGroups marks an explicit group selector even when Groups is empty, so
+	// an explicit empty group list matches zero routes instead of widening.
+	HasGroups bool
 
 	// Nonce sets the CSP nonce attribute on <script> tags. Ignored when JSON is
 	// true, matching PHP's BladeRouteGenerator.
@@ -48,12 +51,10 @@ type BladeRouteGenerator struct {
 }
 
 // NewBladeRouteGenerator creates a per-render BladeRouteGenerator for routes
-// and cfg.
+// and cfg, deep-copying routes and cfg.
 func NewBladeRouteGenerator(routes []Route, cfg Config) *BladeRouteGenerator {
-	copied := make([]Route, len(routes))
-	copy(copied, routes)
 	return &BladeRouteGenerator{
-		routes: copied,
+		routes: CloneRoutes(routes),
 		cfg:    cfg.Clone(),
 	}
 }
@@ -61,7 +62,7 @@ func NewBladeRouteGenerator(routes []Route, cfg Config) *BladeRouteGenerator {
 // Generate renders the HTML <script> tag for opts.
 func (g *BladeRouteGenerator) Generate(opts GenerateOptions) (string, error) {
 	zOpts := []Option{WithConfig(g.cfg)}
-	if len(opts.Groups) > 0 {
+	if opts.HasGroups || len(opts.Groups) > 0 {
 		zOpts = append(zOpts, WithGroups(opts.Groups...))
 	}
 	if opts.URL != "" {
@@ -114,8 +115,8 @@ func (g *BladeRouteGenerator) Reset() {
 	g.mu.Unlock()
 }
 
-// WithRoutes returns a copy of g using a fresh route snapshot with generated
-// state reset.
+// WithRoutes returns a copy of g using a fresh deep-copied route snapshot with
+// generated state reset.
 func (g *BladeRouteGenerator) WithRoutes(routes []Route) *BladeRouteGenerator {
-	return NewBladeRouteGenerator(slices.Clone(routes), g.cfg)
+	return NewBladeRouteGenerator(routes, g.cfg)
 }

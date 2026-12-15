@@ -69,6 +69,7 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 - **`payload.implicit_eloquent_bindings`:** Go has no PHP Eloquent reflection; declare route model binding keys explicitly via `{param:field}` URI segments or `Route.Bindings`.
 - **`payload.folio_routes`:** Laravel Folio is a PHP-only page-based routing package with no Go equivalent; pass page routes as regular `jsroutes.Route` entries.
 - **Empty route collections and TypeScript declarations:** Empty `routes` serialize as `{}` (a JSON object) and empty `ziggy.d.ts` emits `interface RouteList {}`.
+- **String defaults, immutable `Filter`, and fixed JSON escaping:** `Config.Defaults` holds `map[string]string`, `Ziggy.Filter` returns a new immutable `*jsroutes.Ziggy`, and `ToJSON()` uses fixed HTML-safe escaping (`<`, `>`, `&`, `U+2028`, `U+2029`) without `json_encode` flag arguments.
 - **Per-render merge state:** `BladeRouteGenerator` and `bladejsroutes.WithRenderState` scope `@routes` merge tracking per render rather than using process-global mutable state.
 
 ## Installation and configuration
@@ -84,7 +85,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-js-routes/blob/main/d
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-34 tests · 45 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+38 tests · 45 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
@@ -104,8 +105,11 @@ sure, open an issue first.
 ## Credits
 
 Based on [tightenco/ziggy](https://github.com/tighten/ziggy) v2.7.0 (MIT) and bundles the unmodified
-[`ziggy-js`](https://github.com/tighten/ziggy) v2.7.0 (`dist/route.umd.js`) JavaScript helper via
-`scripts/sync-ziggy-js.py`. Its licence notice is in [NOTICE](NOTICE).
+[`ziggy-js`](https://github.com/tighten/ziggy) v2.7.0 runtime (`dist/route.umd.js`, which bundles
+[`qs-esm`](https://github.com/ljharb/qs) v8.0.2 under BSD-3-Clause) and TypeScript definitions
+(`src/js/index.d.ts`) via `scripts/sync-ziggy-js.py`. Frontend projects using a bundler can also install
+`ziggy-js` directly via npm (`npm install ziggy-js`) or read the embedded definitions from
+`jsroutes.TypeDefinitions()`. All third-party licence notices are in [NOTICE](NOTICE).
 
 ## Status and licence
 

@@ -1,15 +1,14 @@
 package jsroutes
 
-import (
-	"slices"
-	"sync"
-)
+import "sync"
 
 // RouteCache caches compiled route slices across requests and clears them on
 // demand, matching Tighten\Ziggy\Ziggy::clearRoutes() without process-global
 // mutable state.
 //
-// RouteCache is safe for concurrent use by multiple goroutines.
+// RouteCache deep-copies routes on both ingress and egress so callers cannot
+// mutate nested slices or maps retained inside the cache. RouteCache is safe
+// for concurrent use by multiple goroutines.
 type RouteCache struct {
 	mu     sync.RWMutex
 	loaded bool
@@ -21,12 +20,12 @@ func NewRouteCache() *RouteCache {
 	return &RouteCache{}
 }
 
-// Get returns the cached route snapshot if populated, or calls build once to
-// populate the cache and returns a defensive copy of the routes.
+// Get returns a deep copy of the cached route snapshot if populated, or calls
+// build once to populate the cache and returns a deep copy of the result.
 func (c *RouteCache) Get(build func() []Route) []Route {
 	c.mu.RLock()
 	if c.loaded {
-		copied := slices.Clone(c.routes)
+		copied := CloneRoutes(c.routes)
 		c.mu.RUnlock()
 		return copied
 	}
@@ -36,13 +35,13 @@ func (c *RouteCache) Get(build func() []Route) []Route {
 	defer c.mu.Unlock()
 	if !c.loaded {
 		if build != nil {
-			c.routes = slices.Clone(build())
+			c.routes = CloneRoutes(build())
 		} else {
 			c.routes = nil
 		}
 		c.loaded = true
 	}
-	return slices.Clone(c.routes)
+	return CloneRoutes(c.routes)
 }
 
 // Clear discards the cached routes so the next Get call rebuilds them

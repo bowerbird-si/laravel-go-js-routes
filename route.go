@@ -50,32 +50,76 @@ type Route struct {
 	IsFallback bool
 }
 
+// Clone returns a deep copy of r with independent copies of all nested slices
+// and maps.
+func (r Route) Clone() Route {
+	return Route{
+		Name:       r.Name,
+		URI:        r.URI,
+		Methods:    slices.Clone(r.Methods),
+		Wheres:     maps.Clone(r.Wheres),
+		Domain:     r.Domain,
+		Parameters: slices.Clone(r.Parameters),
+		Bindings:   maps.Clone(r.Bindings),
+		Middleware: slices.Clone(r.Middleware),
+		IsFallback: r.IsFallback,
+	}
+}
+
+// CloneRoutes returns a deep copy of routes, cloning every Route's nested
+// slices and maps.
+func CloneRoutes(routes []Route) []Route {
+	if routes == nil {
+		return nil
+	}
+	out := make([]Route, len(routes))
+	for i, r := range routes {
+		out[i] = r.Clone()
+	}
+	return out
+}
+
 // RouteEntry is the normalized, JSON-ready route definition exported under
 // Payload.Routes.
 type RouteEntry struct {
-	URI        string
-	Methods    []string
-	Wheres     map[string]string
-	Domain     string
+	// URI is the normalized route URI pattern without a leading slash (except
+	// "/" for the root route) and with inline ":field" binding suffixes removed.
+	URI string
+	// Methods lists the HTTP methods handled by the route.
+	Methods []string
+	// Wheres maps parameter names to their regex constraints; omitted in JSON when empty.
+	Wheres map[string]string
+	// Domain is the route's host pattern; omitted in JSON when empty.
+	Domain string
+	// Parameters lists domain then path parameter names in order; omitted in JSON when empty.
 	Parameters []string
-	Bindings   map[string]string
+	// Bindings maps parameter names to model binding keys; omitted in JSON when empty.
+	Bindings map[string]string
+	// Middleware lists exported middleware names; omitted in JSON when disabled or empty.
 	Middleware []string
 }
 
 // NamedRoute pairs a route name with its normalized RouteEntry, preserving
 // deterministic registration order.
 type NamedRoute struct {
-	Name  string
+	// Name is the registered route name.
+	Name string
+	// Route holds the normalized route metadata.
 	Route RouteEntry
 }
 
 // Payload is the complete Ziggy configuration payload matching
 // Tighten\Ziggy\Ziggy::toArray() and jsonSerialize().
 type Payload struct {
-	URL      string
-	Port     *int
+	// URL is the normalized application base URL with trailing slashes removed.
+	URL string
+	// Port is the explicit port parsed from URL, or nil when omitted.
+	Port *int
+	// Defaults holds default route parameter values serialized as a JSON object.
 	Defaults map[string]string
-	Routes   []NamedRoute
+	// Routes holds the filtered named routes in deterministic registration order,
+	// with fallback routes ordered last.
+	Routes []NamedRoute
 }
 
 // Clone returns a deep copy of p.
@@ -158,15 +202,19 @@ func compileRoutes(routes []Route, cfg Config) ([]NamedRoute, error) {
 		}
 
 		if r.IsFallback {
-			// If a route name was previously registered as regular, remove it
-			// from regular so the fallback replaces it cleanly.
-			delete(regularByName, r.Name)
+			if _, wasRegular := regularByName[r.Name]; wasRegular {
+				delete(regularByName, r.Name)
+				regularOrder = slices.DeleteFunc(regularOrder, func(n string) bool { return n == r.Name })
+			}
 			if _, exists := fallbackByName[r.Name]; !exists {
 				fallbackOrder = append(fallbackOrder, r.Name)
 			}
 			fallbackByName[r.Name] = entry
 		} else {
-			delete(fallbackByName, r.Name)
+			if _, wasFallback := fallbackByName[r.Name]; wasFallback {
+				delete(fallbackByName, r.Name)
+				fallbackOrder = slices.DeleteFunc(fallbackOrder, func(n string) bool { return n == r.Name })
+			}
 			if _, exists := regularByName[r.Name]; !exists {
 				regularOrder = append(regularOrder, r.Name)
 			}
@@ -200,13 +248,28 @@ func normalizeRoute(r Route, cfg Config) (RouteEntry, error) {
 	}
 	uri, uriParams, uriBindings := parseTemplate(rawURI)
 
+	// Always validate template-extracted parameters (domain and URI) even when
+	// r.Parameters is supplied explicitly, since ziggy-js independently parses
+	// parameter segments from the template.
+	for _, p := range domainParams {
+		if err := validateIdentifier(p); err != nil {
+			return RouteEntry{}, fmt.Errorf("%w: domain parameter %q on route %q", err, p, r.Name)
+		}
+	}
+	for _, p := range uriParams {
+		if err := validateIdentifier(p); err != nil {
+			return RouteEntry{}, fmt.Errorf("%w: URI parameter %q on route %q", err, p, r.Name)
+		}
+	}
+
 	params := slices.Clone(r.Parameters)
 	if len(params) == 0 {
 		params = append(domainParams, uriParams...)
-	}
-	for _, p := range params {
-		if err := validateIdentifier(p); err != nil {
-			return RouteEntry{}, fmt.Errorf("%w: parameter %q on route %q", err, p, r.Name)
+	} else {
+		for _, p := range params {
+			if err := validateIdentifier(p); err != nil {
+				return RouteEntry{}, fmt.Errorf("%w: parameter %q on route %q", err, p, r.Name)
+			}
 		}
 	}
 

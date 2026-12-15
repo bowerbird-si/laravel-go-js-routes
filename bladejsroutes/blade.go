@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"slices"
 	"sync"
 
 	"github.com/bowerbird-si/goblade"
@@ -58,13 +57,13 @@ func WithRenderState(ctx context.Context) context.Context {
 	return context.WithValue(ctx, renderStateKey{}, &renderState{})
 }
 
-// CoreOption registers the @routes Blade directive using a static slice of
-// jsroutes.Route values and cfg.
+// CoreOption registers the @routes Blade directive using a deep-copied static
+// slice of jsroutes.Route values and cfg.
 func CoreOption(routes []jsroutes.Route, cfg jsroutes.Config) goblade.Option {
-	copiedRoutes := slices.Clone(routes)
+	copiedRoutes := jsroutes.CloneRoutes(routes)
 	copiedCfg := cfg.Clone()
 	return directiveOption(func() ([]jsroutes.Route, error) {
-		return copiedRoutes, nil
+		return jsroutes.CloneRoutes(copiedRoutes), nil
 	}, copiedCfg)
 }
 
@@ -115,7 +114,7 @@ func directiveOption(routesFn func() ([]jsroutes.Route, error), cfg jsroutes.Con
 		}
 
 		zOpts := []jsroutes.Option{jsroutes.WithConfig(cfg)}
-		if len(opts.Groups) > 0 {
+		if opts.HasGroups || len(opts.Groups) > 0 {
 			zOpts = append(zOpts, jsroutes.WithGroups(opts.Groups...))
 		}
 		if opts.URL != "" {
@@ -185,11 +184,12 @@ func parseDirectiveArgs(ctx *goblade.DirectiveContext) (jsroutes.GenerateOptions
 		case "":
 			switch i {
 			case 0:
-				groups, err := parseGroupsValue(arg.Value)
+				groups, hasGroups, err := parseGroupsValue(arg.Value)
 				if err != nil {
 					return opts, err
 				}
 				opts.Groups = groups
+				opts.HasGroups = hasGroups
 				sawGroup = true
 			case 1:
 				nonce, err := parseNonceValue(arg.Value)
@@ -210,11 +210,12 @@ func parseDirectiveArgs(ctx *goblade.DirectiveContext) (jsroutes.GenerateOptions
 			if sawGroup {
 				return opts, fmt.Errorf("%w: duplicate group argument", ErrInvalidDirectiveArg)
 			}
-			groups, err := parseGroupsValue(arg.Value)
+			groups, hasGroups, err := parseGroupsValue(arg.Value)
 			if err != nil {
 				return opts, err
 			}
 			opts.Groups = groups
+			opts.HasGroups = hasGroups
 			sawGroup = true
 		case "nonce":
 			if sawNonce {
@@ -243,32 +244,35 @@ func parseDirectiveArgs(ctx *goblade.DirectiveContext) (jsroutes.GenerateOptions
 	return opts, nil
 }
 
-func parseGroupsValue(value any) ([]string, error) {
+func parseGroupsValue(value any) ([]string, bool, error) {
 	if value == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	if s, ok := value.(string); ok {
 		if s == "" {
-			return nil, nil
+			return nil, true, fmt.Errorf("%w: empty group name", jsroutes.ErrUnknownGroup)
 		}
-		return []string{s}, nil
+		return []string{s}, true, nil
 	}
 	v := reflect.ValueOf(value)
 	if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
 		if v.Len() > 256 {
-			return nil, fmt.Errorf("%w: too many group names", ErrInvalidDirectiveArg)
+			return nil, false, fmt.Errorf("%w: too many group names", ErrInvalidDirectiveArg)
 		}
 		out := make([]string, 0, v.Len())
 		for i := range v.Len() {
 			elem, ok := v.Index(i).Interface().(string)
 			if !ok {
-				return nil, fmt.Errorf("%w: group names must be strings", ErrInvalidDirectiveArg)
+				return nil, false, fmt.Errorf("%w: group names must be strings", ErrInvalidDirectiveArg)
+			}
+			if elem == "" {
+				return nil, true, fmt.Errorf("%w: empty group name", jsroutes.ErrUnknownGroup)
 			}
 			out = append(out, elem)
 		}
-		return out, nil
+		return out, true, nil
 	}
-	return nil, fmt.Errorf("%w: group must be a string, string slice, or null", ErrInvalidDirectiveArg)
+	return nil, false, fmt.Errorf("%w: group must be a string, string slice, or null", ErrInvalidDirectiveArg)
 }
 
 func parseNonceValue(value any) (string, error) {

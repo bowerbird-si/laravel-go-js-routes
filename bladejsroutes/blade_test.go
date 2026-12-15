@@ -141,6 +141,68 @@ func TestBladeRoutesDirectiveVariants(t *testing.T) {
 			t.Fatalf("err = %v, want ErrUnknownGroup", err)
 		}
 	})
+
+	t.Run("empty string group fails closed", func(t *testing.T) {
+		_, err := renderTemplate(t, `@routes('')`, opt, nil)
+		if !errors.Is(err, jsroutes.ErrUnknownGroup) {
+			t.Fatalf("err = %v, want ErrUnknownGroup", err)
+		}
+	})
+
+	t.Run("empty group list matches zero routes without widening", func(t *testing.T) {
+		out, err := renderTemplate(t, `@routes([])`, opt, nil)
+		if err != nil {
+			t.Fatalf("render @routes([]): %v", err)
+		}
+		if !strings.Contains(out, `"routes":{}`) {
+			t.Fatalf("empty group list widened routes: %s", out[:min(200, len(out))])
+		}
+	})
+
+	t.Run("all six PHP blade-compile-directives forms render cleanly", func(t *testing.T) {
+		forms := []struct {
+			tmpl     string
+			contains []string
+		}{
+			{`@routes`, []string{`<script type="text/javascript">const Ziggy=`, `"posts.index"`}},
+			{`@routes('admin')`, []string{`<script type="text/javascript">const Ziggy=`, `"admin.panel"`}},
+			{`@routes(['admin', 'guest'])`, []string{`"admin.panel"`, `"posts.index"`}},
+			{`@routes(null, 'nonce')`, []string{`nonce="nonce"`, `"posts.index"`}},
+			{`@routes(nonce: 'nonce')`, []string{`nonce="nonce"`, `"posts.index"`}},
+			{`@routes(json: true)`, []string{`<script id="ziggy-routes-json" type="application/json">`, `"posts.index"`}},
+		}
+		for _, tc := range forms {
+			out, err := renderTemplate(t, tc.tmpl, opt, nil)
+			if err != nil {
+				t.Fatalf("form %s failed: %v", tc.tmpl, err)
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(out, want) {
+					t.Errorf("form %s missing %q in %s", tc.tmpl, want, out[:min(200, len(out))])
+				}
+			}
+		}
+	})
+}
+
+func TestCoreOptionDeepCopiesInputRoutes(t *testing.T) {
+	t.Parallel()
+
+	routes := []jsroutes.Route{
+		{Name: "posts.show", URI: "posts/{post}", Methods: []string{"GET", "HEAD"}, Bindings: map[string]string{"post": "slug"}},
+	}
+	opt := bladejsroutes.CoreOption(routes, jsroutes.Config{URL: "https://example.test", SkipRouteFunction: true})
+	// Mutate caller's slice/map after registering the option.
+	routes[0].Bindings["post"] = "mutated"
+	routes[0].Methods[0] = "DELETE"
+
+	out, err := renderTemplate(t, `@routes(json: true)`, opt, nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if strings.Contains(out, "mutated") || strings.Contains(out, "DELETE") || !strings.Contains(out, `"post":"slug"`) {
+		t.Fatalf("CoreOption retained aliased route data: %s", out)
+	}
 }
 
 func TestBladeConcurrentRendersDoNotLeakState(t *testing.T) {

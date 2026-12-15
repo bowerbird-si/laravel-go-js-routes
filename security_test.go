@@ -111,6 +111,9 @@ func TestCSPNonceValidation(t *testing.T) {
 		"abc`def",
 		"abc\\def",
 		"abc\u2028def",
+		"abc\u00a0def", // Unicode NBSP
+		"abc\u0085def", // C1 control NEL
+		"abc:def",
 		string([]byte{0xff, 0xfe}),
 	}
 	for _, nonce := range badNonces {
@@ -207,6 +210,29 @@ func TestFailClosedFilteringNeverLeaksExcludedRoutes(t *testing.T) {
 		t.Fatal("Filter(['*']) leaked route excluded by Config.Except")
 	}
 
+	// Explicit empty WithGroups() matches zero routes rather than widening.
+	zEmptyGroups, err := jsroutes.New(routes,
+		jsroutes.WithConfig(jsroutes.Config{
+			Except: []string{"admin.*"},
+			Groups: map[string][]string{"public": {"home"}},
+		}),
+		jsroutes.WithGroups(),
+	)
+	if err != nil {
+		t.Fatalf("empty WithGroups(): %v", err)
+	}
+	if len(zEmptyGroups.Routes()) != 0 {
+		t.Fatalf("empty WithGroups() returned %d routes, want 0", len(zEmptyGroups.Routes()))
+	}
+
+	// Empty group name "" fails closed with ErrUnknownGroup.
+	if _, err := jsroutes.New(routes,
+		jsroutes.WithConfig(jsroutes.Config{Groups: map[string][]string{"public": {"home"}}}),
+		jsroutes.WithGroups(""),
+	); !errors.Is(err, jsroutes.ErrUnknownGroup) {
+		t.Fatalf("empty group name = %v, want ErrUnknownGroup", err)
+	}
+
 	// GenerateFiles with both Only and Except fails closed.
 	if _, err := jsroutes.GenerateFiles(t.TempDir(), routes, jsroutes.Config{}, jsroutes.GenerateFilesOptions{
 		Only:   []string{"home"},
@@ -229,6 +255,17 @@ func TestPrototypePollutionKeysRejected(t *testing.T) {
 			{Name: "ok", URI: "x/{" + key + "}", Methods: []string{"GET"}},
 		}); !errors.Is(err, jsroutes.ErrInvalidRouteName) {
 			t.Errorf("param name %q = %v, want ErrInvalidRouteName", key, err)
+		}
+		// Explicit Route.Parameters must not bypass validation of template-extracted parameters.
+		if _, err := jsroutes.New([]jsroutes.Route{
+			{Name: "ok", URI: "x/{" + key + "}", Parameters: []string{"safe"}, Methods: []string{"GET"}},
+		}); !errors.Is(err, jsroutes.ErrInvalidRouteName) {
+			t.Errorf("template param %q with explicit Parameters = %v, want ErrInvalidRouteName", key, err)
+		}
+		if _, err := jsroutes.New([]jsroutes.Route{
+			{Name: "ok", URI: "x", Domain: "{" + key + "}.example.test", Parameters: []string{"safe"}, Methods: []string{"GET"}},
+		}); !errors.Is(err, jsroutes.ErrInvalidRouteName) {
+			t.Errorf("domain param %q with explicit Parameters = %v, want ErrInvalidRouteName", key, err)
 		}
 		if _, err := jsroutes.New([]jsroutes.Route{
 			{Name: "ok", URI: "x/{id}", Bindings: map[string]string{key: "slug"}, Methods: []string{"GET"}},
@@ -354,7 +391,93 @@ func TestMatchPatternNoBacktrackingExplosion(t *testing.T) {
 	if jsroutes.MatchPattern(pattern, input) {
 		t.Fatal("expected mismatch")
 	}
+	// Late-mismatch long suffix that triggers quadratic scans in two-pointer matchers.
+	longSuffix := "*" + strings.Repeat("a", 5000) + "b"
+	longInput := strings.Repeat("a", 50000) + "c"
+	if jsroutes.MatchPattern(longSuffix, longInput) {
+		t.Fatal("expected mismatch on long suffix")
+	}
 	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
 		t.Fatalf("MatchPattern took %v, expected linear time", elapsed)
+	}
+}
+
+func TestRouteCacheAndBladeGeneratorDeepCopy(t *testing.T) {
+	t.Parallel()
+
+	orig := []jsroutes.Route{
+		{
+			Name:       "posts.show",
+			URI:        "posts/{post}",
+			Methods:    []string{"GET", "HEAD"},
+			Wheres:     map[string]string{"post": "[0-9]+"},
+			Bindings:   map[string]string{"post": "id"},
+			Middleware: []string{"web"},
+		},
+	}
+
+	cache := jsroutes.NewRouteCache()
+	got1 := cache.Get(func() []jsroutes.Route { return orig })
+	// Mutate both caller input and cache output nested maps/slices.
+	orig[0].Methods[0] = "DELETE"
+	orig[0].Wheres["post"] = "mutated"
+	got1[0].Bindings["post"] = "hacked"
+	got1[0].Middleware[0] = "evil"
+
+	got2 := cache.Get(func() []jsroutes.Route { return nil })
+	if got2[0].Methods[0] != "GET" || got2[0].Wheres["post"] != "[0-9]+" || got2[0].Bindings["post"] != "id" || got2[0].Middleware[0] != "web" {
+		t.Fatalf("cache snapshot was mutated: %+v", got2[0])
+	}
+
+	gen := jsroutes.NewBladeRouteGenerator(got2, jsroutes.Config{URL: "https://example.test", SkipRouteFunction: true})
+	got2[0].Bindings["post"] = "tampered"
+	htmlOut, err := gen.Generate(jsroutes.GenerateOptions{})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if strings.Contains(htmlOut, "tampered") || !strings.Contains(htmlOut, `"post":"id"`) {
+		t.Fatalf("BladeRouteGenerator shared mutable route slice/map: %s", htmlOut)
+	}
+}
+
+func TestGenerateFilesCollisionAndFormatterErrorLeaveDiskClean(t *testing.T) {
+	t.Parallel()
+
+	routes := []jsroutes.Route{{Name: "home", URI: "/", Methods: []string{"GET", "HEAD"}}}
+	base := t.TempDir()
+
+	// Confined collision: TypesPath resolves to the same path as JS output.
+	if _, err := jsroutes.GenerateFiles(base, routes, jsroutes.Config{URL: "https://example.test"}, jsroutes.GenerateFilesOptions{
+		Path:      "resources/js/ziggy.js",
+		TypesPath: "resources/js/ziggy.js",
+	}); !errors.Is(err, jsroutes.ErrInvalidPath) {
+		t.Fatalf("confined collision = %v, want ErrInvalidPath", err)
+	}
+
+	// Realpath collision rejected before writing.
+	sameAbs := filepath.Join(base, "same.js")
+	if _, err := jsroutes.GenerateFiles(base, routes, jsroutes.Config{URL: "https://example.test"}, jsroutes.GenerateFilesOptions{
+		Path:      sameAbs,
+		TypesPath: sameAbs,
+		Realpath:  true,
+	}); !errors.Is(err, jsroutes.ErrInvalidPath) {
+		t.Fatalf("realpath collision = %v, want ErrInvalidPath", err)
+	}
+
+	// Custom types formatter error leaves JS file unwritten.
+	errBoom := errors.New("types formatter failed")
+	if _, err := jsroutes.GenerateFiles(base, routes, jsroutes.Config{
+		URL: "https://example.test",
+		CustomTypes: func(jsroutes.Payload) (string, error) {
+			return "", errBoom
+		},
+	}, jsroutes.GenerateFilesOptions{
+		Path:  "resources/js/atomic.js",
+		Types: true,
+	}); !errors.Is(err, errBoom) {
+		t.Fatalf("custom types error = %v, want errBoom", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(base, "resources", "js", "atomic.js")); !os.IsNotExist(statErr) {
+		t.Fatalf("JS file should not exist after failed types formatting: statErr=%v", statErr)
 	}
 }

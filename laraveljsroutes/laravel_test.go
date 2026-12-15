@@ -221,6 +221,40 @@ func TestZiggyGenerateCommandThroughLaravelApp(t *testing.T) {
 		t.Fatalf("unexpected admin.d.ts:\n%s", adminDTS)
 	}
 
+	// --only alone through CLI
+	stdout.Reset()
+	if err := app.Call(context.Background(), con, "ziggy:generate", "resources/js/only.js", "--only=postComments.show"); err != nil {
+		t.Fatalf("ziggy:generate --only: %v", err)
+	}
+	onlyBytes, err := os.ReadFile(filepath.Join(base, "resources", "js", "only.js"))
+	if err != nil {
+		t.Fatalf("read only.js: %v", err)
+	}
+	if !strings.Contains(string(onlyBytes), `"postComments.show"`) || strings.Contains(string(onlyBytes), "admin.dashboard") {
+		t.Fatalf("unexpected only.js: %s", onlyBytes)
+	}
+
+	// --except alone through CLI (on an app without config except)
+	appNoExcept := newTestApp(t, base, jsroutes.Config{URL: "https://example.test"}, func(r *routing.Router) {
+		r.Get("/posts/{post}", okHandler).Name("posts.show")
+		r.Get("/admin/dashboard", okHandler).Name("admin.dashboard")
+	})
+	if err := appNoExcept.Call(context.Background(), con, "ziggy:generate", "resources/js/except.js", "--except=admin.*"); err != nil {
+		t.Fatalf("ziggy:generate --except: %v", err)
+	}
+	exceptBytes, err := os.ReadFile(filepath.Join(base, "resources", "js", "except.js"))
+	if err != nil {
+		t.Fatalf("read except.js: %v", err)
+	}
+	if !strings.Contains(string(exceptBytes), `"posts.show"`) || strings.Contains(string(exceptBytes), "admin.dashboard") {
+		t.Fatalf("unexpected except.js: %s", exceptBytes)
+	}
+
+	// Blank --group fails closed with ErrUnknownGroup.
+	if err := app.Call(context.Background(), con, "ziggy:generate", "--group="); !errors.Is(err, jsroutes.ErrUnknownGroup) {
+		t.Fatalf("blank --group = %v, want ErrUnknownGroup", err)
+	}
+
 	// Conflicting --only and --except fails closed.
 	err = app.Call(context.Background(), con, "ziggy:generate", "--only=postComments.show", "--except=admin.*")
 	if !errors.Is(err, jsroutes.ErrConflictingFilters) {
@@ -270,5 +304,43 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	})
 	if _, err := laraveljsroutes.LoadConfig(badBoolEnv, appCfg); !errors.Is(err, laraveljsroutes.ErrInvalidEnvConfig) {
 		t.Fatalf("bad bool env = %v, want ErrInvalidEnvConfig", err)
+	}
+
+	// LoadConfig with comma-only ZIGGY_ONLY yields non-nil empty Only (exports 0 routes).
+	emptyCSVEnv := config.NewEnv(map[string]string{
+		"ZIGGY_ONLY": ",",
+	})
+	emptyCSVCfg, err := laraveljsroutes.LoadConfig(emptyCSVEnv, appCfg)
+	if err != nil {
+		t.Fatalf("LoadConfig comma-only ZIGGY_ONLY: %v", err)
+	}
+	if emptyCSVCfg.Only == nil || len(emptyCSVCfg.Only) != 0 {
+		t.Fatalf("expected non-nil empty Only, got %#v", emptyCSVCfg.Only)
+	}
+
+	// LoadConfigMap preserves explicit blank ZIGGY_ONLY="" as non-nil empty Only (exports 0 routes).
+	blankMapCfg, err := laraveljsroutes.LoadConfigMap(map[string]string{
+		"ZIGGY_ONLY": "",
+	}, appCfg)
+	if err != nil {
+		t.Fatalf("LoadConfigMap blank ZIGGY_ONLY: %v", err)
+	}
+	if blankMapCfg.Only == nil || len(blankMapCfg.Only) != 0 {
+		t.Fatalf("expected non-nil empty Only from blank map entry, got %#v", blankMapCfg.Only)
+	}
+	zZero, err := jsroutes.New([]jsroutes.Route{{Name: "home", URI: "/", Methods: []string{"GET", "HEAD"}}}, jsroutes.WithConfig(blankMapCfg))
+	if err != nil {
+		t.Fatalf("New with blankMapCfg: %v", err)
+	}
+	if len(zZero.Routes()) != 0 {
+		t.Fatalf("blank ZIGGY_ONLY leaked %d routes", len(zZero.Routes()))
+	}
+
+	// LoadConfigMap rejects blank ZIGGY_ONLY combined with ZIGGY_EXCEPT.
+	if _, err := laraveljsroutes.LoadConfigMap(map[string]string{
+		"ZIGGY_ONLY":   "",
+		"ZIGGY_EXCEPT": "admin.*",
+	}, appCfg); !errors.Is(err, jsroutes.ErrConflictingFilters) {
+		t.Fatalf("blank ZIGGY_ONLY + ZIGGY_EXCEPT = %v, want ErrConflictingFilters", err)
 	}
 }

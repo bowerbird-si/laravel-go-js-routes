@@ -248,7 +248,7 @@ id = "filter.only_and_except_conflict"
 upstream = "Behaviour when both only and except filters are set"
 status = "diverged"
 core = true
-reason = "Returns ErrConflictingFilters when both Only and Except filters are set rather than exporting all routes."
+reason = "Returns ErrConflictingFilters when both Only and Except filters are set."
 tests = [
   "conformance_test.go::TestConformanceFiltering",
   "security_test.go::TestFailClosedFilteringNeverLeaksExcludedRoutes",
@@ -260,7 +260,7 @@ id = "filter.unconfigured_group"
 upstream = "Behaviour when an unconfigured group or empty only list is requested"
 status = "diverged"
 core = true
-reason = "Returns ErrUnknownGroup when a requested group is not defined in Config.Groups, and matches zero routes for an empty Only slice or empty group."
+reason = "Returns ErrUnknownGroup when a requested group is not defined in Config.Groups, and matches zero routes for an empty Only slice, empty group, or empty group list."
 tests = [
   "conformance_test.go::TestConformanceFiltering",
   "security_test.go::TestFailClosedFilteringNeverLeaksExcludedRoutes",

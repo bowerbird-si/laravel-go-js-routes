@@ -8,5 +8,16 @@
   "license": "MIT",
   "file": "dist/route.umd.js",
   "bytes": 19111,
-  "sha256": "b1e9fc7f73f93df969d9d8bd46e3c85d47492f590402ebb6f6728cb3be553fd3"
+  "sha256": "b1e9fc7f73f93df969d9d8bd46e3c85d47492f590402ebb6f6728cb3be553fd3",
+  "types_file": "src/js/index.d.ts",
+  "types_bytes": 8130,
+  "types_sha256": "7f704ba774afc70bf32640ac3ca94d482dde7bcdd73daf29f67405fd61afce80",
+  "bundled_dependencies": [
+    {
+      "name": "qs-esm",
+      "version": "8.0.2",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/ljharb/qs"
+    }
+  ]
 }

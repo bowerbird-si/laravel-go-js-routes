@@ -6,11 +6,12 @@ import (
 )
 
 // MatchPattern reports whether name matches pattern using Laravel's Str::is
-// wildcard rules: '*' matches zero or more of any byte (including '.', '/',
-// and newlines), and all other characters match literally.
+// wildcard rules: '*' matches zero or more bytes (including '.', '/', and
+// newlines), and every other byte matches literally.
 //
-// Matching runs in linear memory without regular-expression compilation or
-// exponential backtracking.
+// Matching splits on '*' and scans segments left-to-right using strings.Index,
+// guaranteeing O(len(pattern) + len(name)) worst-case time and zero
+// regular-expression backtracking.
 func MatchPattern(pattern, name string) bool {
 	if pattern == name {
 		return true
@@ -19,31 +20,50 @@ func MatchPattern(pattern, name string) bool {
 		return false
 	}
 
-	pi, ni := 0, 0
-	starIdx := -1
-	matchIdx := 0
+	firstStar := strings.IndexByte(pattern, '*')
+	if firstStar == -1 {
+		return false
+	}
 
-	for ni < len(name) {
-		if pi < len(pattern) && pattern[pi] == '*' {
-			starIdx = pi
-			matchIdx = ni
-			pi++
-		} else if pi < len(pattern) && pattern[pi] == name[ni] {
-			pi++
-			ni++
-		} else if starIdx != -1 {
-			pi = starIdx + 1
-			matchIdx++
-			ni = matchIdx
+	// Prefix before the first '*' must match at the start of name.
+	prefix := pattern[:firstStar]
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	rest := name[len(prefix):]
+
+	// Suffix after the last '*' must match at the end of the remaining bytes
+	// (checked after consuming prefix so prefix and suffix never overlap).
+	lastStar := strings.LastIndexByte(pattern, '*')
+	suffix := pattern[lastStar+1:]
+	if !strings.HasSuffix(rest, suffix) {
+		return false
+	}
+	middle := rest[:len(rest)-len(suffix)]
+
+	// Match every literal segment between the first and last '*' greedily
+	// left-to-right.
+	segStart := firstStar + 1
+	for segStart < lastStar {
+		nextStar := strings.IndexByte(pattern[segStart:lastStar], '*')
+		var seg string
+		if nextStar == -1 {
+			seg = pattern[segStart:lastStar]
+			segStart = lastStar
 		} else {
+			seg = pattern[segStart : segStart+nextStar]
+			segStart += nextStar + 1
+		}
+		if seg == "" {
+			continue
+		}
+		idx := strings.Index(middle, seg)
+		if idx == -1 {
 			return false
 		}
+		middle = middle[idx+len(seg):]
 	}
-
-	for pi < len(pattern) && pattern[pi] == '*' {
-		pi++
-	}
-	return pi == len(pattern)
+	return true
 }
 
 func matchAny(patterns []string, name string) bool {
@@ -57,7 +77,11 @@ func matchAny(patterns []string, name string) bool {
 
 // filterEntries filters routes by patterns following Ziggy::filter semantics,
 // failing closed on empty include lists (an empty include list matches zero
-// routes rather than all routes).
+// routes).
+//
+// When patterns is non-empty and every pattern starts with '!', matching routes
+// (against pattern[1:]) are rejected regardless of include, matching PHP's
+// Tighten\Ziggy\Ziggy::filter().
 func filterEntries(routes []NamedRoute, patterns []string, include bool) []NamedRoute {
 	if len(patterns) == 0 {
 		if include {
@@ -68,18 +92,8 @@ func filterEntries(routes []NamedRoute, patterns []string, include bool) []Named
 		return out
 	}
 
-	// Exclusion mode (e.g. config.Except or Filter(patterns, false)).
-	if !include {
-		out := make([]NamedRoute, 0, len(routes))
-		for _, r := range routes {
-			if !matchAny(patterns, r.Name) {
-				out = append(out, r)
-			}
-		}
-		return out
-	}
-
-	// Inclusion mode: check whether all patterns are negated ('!pattern').
+	// Check whether all patterns start with '!' first (matches PHP Ziggy::filter
+	// for both include=true and include=false).
 	allNegated := true
 	for _, p := range patterns {
 		if !strings.HasPrefix(p, "!") {
@@ -105,8 +119,20 @@ func filterEntries(routes []NamedRoute, patterns []string, include bool) []Named
 		return out
 	}
 
-	// Mixed or positive-only patterns: must not match any '!negated' pattern
-	// AND must match at least one positive pattern.
+	// Exclusion mode (e.g. config.Except or Filter(patterns, false)).
+	if !include {
+		out := make([]NamedRoute, 0, len(routes))
+		for _, r := range routes {
+			if !matchAny(patterns, r.Name) {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+
+	// Inclusion mode with positive or mixed positive/negative patterns: must
+	// not match any '!negated' pattern AND must match at least one positive
+	// pattern.
 	out := make([]NamedRoute, 0, len(routes))
 	for _, r := range routes {
 		excluded := false
@@ -128,14 +154,22 @@ func filterEntries(routes []NamedRoute, patterns []string, include bool) []Named
 	return out
 }
 
-func applyConfigFilters(routes []NamedRoute, cfg Config, groups []string) ([]NamedRoute, error) {
+func applyConfigFilters(routes []NamedRoute, cfg Config, hasGroups bool, groups []string) ([]NamedRoute, error) {
 	if cfg.Only != nil && cfg.Except != nil {
 		return nil, ErrConflictingFilters
 	}
 
-	if len(groups) > 0 {
+	if hasGroups || len(groups) > 0 {
+		if len(groups) == 0 {
+			// Explicitly empty group selection matches zero routes rather than
+			// falling back to default or unfiltered routes.
+			return nil, nil
+		}
 		var combined []string
 		for _, g := range groups {
+			if g == "" {
+				return nil, fmt.Errorf("%w: empty group name", ErrUnknownGroup)
+			}
 			patterns, ok := cfg.Groups[g]
 			if !ok {
 				return nil, fmt.Errorf("%w: %q", ErrUnknownGroup, g)

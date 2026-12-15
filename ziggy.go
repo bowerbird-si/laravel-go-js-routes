@@ -19,6 +19,7 @@ type options struct {
 	url       string
 	hasURL    bool
 	groups    []string
+	hasGroups bool
 	defaults  map[string]string
 	only      []string
 	hasOnly   bool
@@ -44,9 +45,12 @@ func WithURL(rawURL string) Option {
 }
 
 // WithGroups selects one or more named route groups from Config.Groups
-// (equivalent to Tighten\Ziggy\Ziggy::__construct($group)).
+// (equivalent to Tighten\Ziggy\Ziggy::__construct($group)). Calling WithGroups()
+// with zero arguments selects an explicit empty group list and matches zero
+// routes rather than widening to the default route set.
 func WithGroups(groups ...string) Option {
 	return func(o *options) {
+		o.hasGroups = true
 		o.groups = append(slices.Clone(o.groups), groups...)
 	}
 }
@@ -161,7 +165,7 @@ func New(routes []Route, opts ...Option) (*Ziggy, error) {
 
 	// Apply config/group filters first so configured exclusions are enforced
 	// immediately and cannot be bypassed.
-	filtered, err := applyConfigFilters(compiled, cfg, o.groups)
+	filtered, err := applyConfigFilters(compiled, cfg, o.hasGroups, o.groups)
 	if err != nil {
 		return nil, err
 	}

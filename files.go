@@ -43,6 +43,10 @@ type GenerateFilesOptions struct {
 	// Groups restricts output to one or more named groups (matching `--group`).
 	Groups []string
 
+	// HasGroups marks an explicit group selector even when Groups is empty, so
+	// an explicit empty group list never widens to default routes.
+	HasGroups bool
+
 	// Only restricts output to routes matching these patterns (matching `--only`).
 	// Setting both Only (or HasOnly) and Except (or HasExcept) returns
 	// ErrConflictingFilters.
@@ -66,10 +70,15 @@ type GenerateResult struct {
 // GenerateFiles writes Ziggy's JavaScript and/or TypeScript declaration files,
 // matching Tighten\Ziggy\CommandRouteGenerator.
 //
+// Both destination paths and formatted contents are validated and rendered in
+// memory before any file is written, and destination collisions between the JS
+// and TypeScript outputs are rejected with ErrInvalidPath.
+//
 // When opts.Realpath is false, output paths are resolved relative to baseDir
-// and confined using os.Root, rejecting parent-directory traversal ("..") and
-// symbolic links. Writes are performed atomically via a temporary file in the
-// target directory followed by sync and rename.
+// and confined using os.Root, stepping directory handles component-by-component
+// and rejecting parent-directory traversal ("..") and symbolic links. Writes
+// are performed atomically via a temporary file in the target directory
+// followed by sync and rename.
 func GenerateFiles(baseDir string, routes []Route, cfg Config, opts GenerateFilesOptions) (GenerateResult, error) {
 	hasOnly := opts.HasOnly || opts.Only != nil
 	hasExcept := opts.HasExcept || opts.Except != nil
@@ -81,7 +90,7 @@ func GenerateFiles(baseDir string, routes []Route, cfg Config, opts GenerateFile
 	if opts.URL != "" {
 		zOpts = append(zOpts, WithURL(opts.URL))
 	}
-	if len(opts.Groups) > 0 {
+	if opts.HasGroups || len(opts.Groups) > 0 {
 		zOpts = append(zOpts, WithGroups(opts.Groups...))
 	}
 	if hasExcept {
@@ -106,16 +115,35 @@ func GenerateFiles(baseDir string, routes []Route, cfg Config, opts GenerateFile
 		return GenerateResult{}, err
 	}
 
+	wantJS := !opts.TypesOnly
+	wantTypes := opts.Types || opts.TypesPath != "" || opts.TypesOnly
+
+	// Format all requested outputs up front so a custom formatter error never
+	// leaves partial writes on disk.
+	var jsContent, typesContent string
+	if wantJS {
+		jsContent, err = z.File()
+		if err != nil {
+			return GenerateResult{}, err
+		}
+	}
+	if wantTypes {
+		typesContent, err = z.Types()
+		if err != nil {
+			return GenerateResult{}, err
+		}
+	}
+
 	if !opts.Realpath {
 		if baseDir == "" {
 			return GenerateResult{}, fmt.Errorf("%w: base directory is required when Realpath is false", ErrInvalidPath)
 		}
-		return generateFilesConfined(baseDir, z, cfg, opts, rawPath)
+		return generateFilesConfined(baseDir, cfg, opts, rawPath, wantJS, jsContent, wantTypes, typesContent)
 	}
-	return generateFilesRealpath(z, cfg, opts, rawPath)
+	return generateFilesRealpath(cfg, opts, rawPath, wantJS, jsContent, wantTypes, typesContent)
 }
 
-func generateFilesConfined(baseDir string, z *Ziggy, cfg Config, opts GenerateFilesOptions, rawPath string) (GenerateResult, error) {
+func generateFilesConfined(baseDir string, cfg Config, opts GenerateFilesOptions, rawPath string, wantJS bool, jsContent string, wantTypes bool, typesContent string) (GenerateResult, error) {
 	absBase, err := filepath.Abs(baseDir)
 	if err != nil {
 		return GenerateResult{}, fmt.Errorf("%w: %v", ErrInvalidPath, err)
@@ -140,23 +168,13 @@ func generateFilesConfined(baseDir string, z *Ziggy, cfg Config, opts GenerateFi
 	}
 
 	stem := stripJSExtension(relPath)
-	var result GenerateResult
 
-	if !opts.TypesOnly {
-		jsRel := stem + ".js"
-		content, err := z.File()
-		if err != nil {
-			return GenerateResult{}, err
-		}
-		if err := atomicWriteConfined(root, jsRel, content); err != nil {
-			return GenerateResult{}, err
-		}
-		result.JSPath = filepath.Join(absBase, jsRel)
+	var jsRel, typesRel string
+	if wantJS {
+		jsRel = stem + ".js"
 	}
-
-	wantTypes := opts.Types || opts.TypesPath != "" || opts.TypesOnly
 	if wantTypes {
-		typesRel := stem + ".d.ts"
+		typesRel = stem + ".d.ts"
 		if opts.TypesPath != "" {
 			if err := validatePathInput(opts.TypesPath); err != nil {
 				return GenerateResult{}, err
@@ -174,12 +192,21 @@ func generateFilesConfined(baseDir string, z *Ziggy, cfg Config, opts GenerateFi
 				return GenerateResult{}, err
 			}
 		}
+	}
 
-		content, err := z.Types()
-		if err != nil {
+	if wantJS && wantTypes && filepath.Clean(jsRel) == filepath.Clean(typesRel) {
+		return GenerateResult{}, fmt.Errorf("%w: JavaScript and TypeScript outputs resolve to the same path %q", ErrInvalidPath, jsRel)
+	}
+
+	var result GenerateResult
+	if wantJS {
+		if err := atomicWriteConfined(root, jsRel, jsContent); err != nil {
 			return GenerateResult{}, err
 		}
-		if err := atomicWriteConfined(root, typesRel, content); err != nil {
+		result.JSPath = filepath.Join(absBase, jsRel)
+	}
+	if wantTypes {
+		if err := atomicWriteConfined(root, typesRel, typesContent); err != nil {
 			return GenerateResult{}, err
 		}
 		result.TypesPath = filepath.Join(absBase, typesRel)
@@ -188,30 +215,20 @@ func generateFilesConfined(baseDir string, z *Ziggy, cfg Config, opts GenerateFi
 	return result, nil
 }
 
-func generateFilesRealpath(z *Ziggy, cfg Config, opts GenerateFilesOptions, rawPath string) (GenerateResult, error) {
+func generateFilesRealpath(cfg Config, opts GenerateFilesOptions, rawPath string, wantJS bool, jsContent string, wantTypes bool, typesContent string) (GenerateResult, error) {
 	targetPath := filepath.Clean(rawPath)
 	if info, err := os.Stat(targetPath); err == nil && info.IsDir() {
 		targetPath = filepath.Join(targetPath, "ziggy")
 	}
 
 	stem := stripJSExtension(targetPath)
-	var result GenerateResult
 
-	if !opts.TypesOnly {
-		jsPath := stem + ".js"
-		content, err := z.File()
-		if err != nil {
-			return GenerateResult{}, err
-		}
-		if err := atomicWriteDirect(jsPath, content); err != nil {
-			return GenerateResult{}, err
-		}
-		result.JSPath = jsPath
+	var jsPath, typesPath string
+	if wantJS {
+		jsPath = stem + ".js"
 	}
-
-	wantTypes := opts.Types || opts.TypesPath != "" || opts.TypesOnly
 	if wantTypes {
-		typesPath := stem + ".d.ts"
+		typesPath = stem + ".d.ts"
 		if opts.TypesPath != "" {
 			if err := validatePathInput(opts.TypesPath); err != nil {
 				return GenerateResult{}, err
@@ -223,12 +240,25 @@ func generateFilesRealpath(z *Ziggy, cfg Config, opts GenerateFilesOptions, rawP
 			}
 			typesPath = filepath.Clean(cfg.TypesPath)
 		}
+	}
 
-		content, err := z.Types()
-		if err != nil {
+	if wantJS && wantTypes {
+		absJS, err1 := filepath.Abs(jsPath)
+		absTypes, err2 := filepath.Abs(typesPath)
+		if err1 == nil && err2 == nil && absJS == absTypes {
+			return GenerateResult{}, fmt.Errorf("%w: JavaScript and TypeScript outputs resolve to the same path %q", ErrInvalidPath, jsPath)
+		}
+	}
+
+	var result GenerateResult
+	if wantJS {
+		if err := atomicWriteDirect(jsPath, jsContent); err != nil {
 			return GenerateResult{}, err
 		}
-		if err := atomicWriteDirect(typesPath, content); err != nil {
+		result.JSPath = jsPath
+	}
+	if wantTypes {
+		if err := atomicWriteDirect(typesPath, typesContent); err != nil {
 			return GenerateResult{}, err
 		}
 		result.TypesPath = typesPath
@@ -287,53 +317,73 @@ func stripJSExtension(p string) string {
 	}
 }
 
-func ensureConfinedParent(root *os.Root, relPath string) error {
-	parts := strings.Split(relPath, string(filepath.Separator))
-	current := "."
-	for i, part := range parts {
+// openConfinedDir steps through parent directory components inside root using
+// nested os.Root handles, checking each component with Lstat to reject
+// symbolic links and creating missing directories in place.
+func openConfinedDir(root *os.Root, relDir string) (*os.Root, error) {
+	if relDir == "" || relDir == "." {
+		return root.OpenRoot(".")
+	}
+
+	parts := strings.Split(relDir, string(filepath.Separator))
+	cur, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
+
+	for _, part := range parts {
 		if part == "" || part == "." {
 			continue
 		}
-		current = filepath.Join(current, part)
-		isLeaf := i == len(parts)-1
-		info, err := root.Lstat(current)
+		info, err := cur.Lstat(part)
 		if errors.Is(err, fs.ErrNotExist) {
-			if isLeaf {
-				return nil
+			if mkErr := cur.Mkdir(part, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+				_ = cur.Close()
+				return nil, mkErr
 			}
-			if mkErr := root.Mkdir(current, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
-				return mkErr
-			}
-			info, err = root.Lstat(current)
+			info, err = cur.Lstat(part)
 		}
 		if err != nil {
-			return err
+			_ = cur.Close()
+			return nil, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symbolic link at %q", ErrPathTraversal, current)
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: symbolic link at %q", ErrPathTraversal, part)
 		}
-		if !isLeaf && !info.IsDir() {
-			return fmt.Errorf("%w: %q is not a directory", ErrInvalidPath, current)
+		if !info.IsDir() {
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: %q is not a directory", ErrInvalidPath, part)
 		}
-		if isLeaf && info.IsDir() {
-			return fmt.Errorf("%w: %q is a directory", ErrInvalidPath, current)
+		next, err := cur.OpenRoot(part)
+		_ = cur.Close()
+		if err != nil {
+			return nil, err
 		}
+		cur = next
 	}
-	return nil
+	return cur, nil
 }
 
 func atomicWriteConfined(root *os.Root, relPath, body string) error {
-	if err := ensureConfinedParent(root, relPath); err != nil {
-		return err
-	}
-	dirPath := filepath.Dir(relPath)
-	dir, err := root.OpenRoot(dirPath)
+	dir, err := openConfinedDir(root, filepath.Dir(relPath))
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
 
 	base := filepath.Base(relPath)
+	if info, err := dir.Lstat(base); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: symbolic link at %q", ErrPathTraversal, relPath)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("%w: %q is a directory", ErrInvalidPath, relPath)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
 	tmp := ".ziggy-" + rand.Text() + ".tmp"
 	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {

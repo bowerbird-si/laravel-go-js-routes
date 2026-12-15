@@ -68,3 +68,5 @@ When `laraveljsroutes.New()` loads configuration without an explicit `WithConfig
 | `ZIGGY_SKIP_ROUTE_FUNCTION` | `true` to omit `route()` from `<script>` | `false` |
 | `ZIGGY_OUTPUT_PATH` | Default JS file path for `ziggy:generate` | `resources/js/ziggy.js` |
 | `ZIGGY_TYPES_PATH` | Optional `.d.ts` output path | derived from JS path |
+
+Note that `go.laravel.com/config.Env` treats blank environment values (such as `ZIGGY_ONLY=`) as unset. To export zero routes via environment variables, set `ZIGGY_EXCEPT=*` or `ZIGGY_ONLY=,`, configure `jsroutes.Config{Only: []string{}}` in Go, or use `laraveljsroutes.LoadConfigMap` when loading from an explicit map.

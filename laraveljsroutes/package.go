@@ -356,7 +356,13 @@ func (c *generateCommand) Run(ctx context.Context, out *console.Console) error {
 		TypesOnly: c.typesOnly,
 		Realpath:  c.realpath,
 		URL:       c.url,
-		Groups:    c.groups.values,
+	}
+	if c.groups.set {
+		opts.HasGroups = true
+		if len(c.groups.values) == 0 {
+			return fmt.Errorf("%w: empty --group flag", jsroutes.ErrUnknownGroup)
+		}
+		opts.Groups = c.groups.values
 	}
 	if len(out.Args) > 0 {
 		opts.Path = out.Args[0]

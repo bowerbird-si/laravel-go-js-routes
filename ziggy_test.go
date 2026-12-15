@@ -104,6 +104,31 @@ func TestFilteringPatternsAndGroups(t *testing.T) {
 		}
 	})
 
+	t.Run("filter all-negative exclude matches PHP", func(t *testing.T) {
+		z, err := jsroutes.New(routes)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		got := routeNames(z.Filter([]string{"!admin.*", "!posts.*"}, false).Routes())
+		want := []string{"home", "postComments.index", "postComments.show"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("config except all-negative matches PHP", func(t *testing.T) {
+		z, err := jsroutes.New(routes, jsroutes.WithConfig(jsroutes.Config{
+			Except: []string{"!admin.*", "!posts.*"},
+		}))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		want := []string{"home", "postComments.index", "postComments.show"}
+		if got := routeNames(z.Routes()); !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
 	t.Run("config only", func(t *testing.T) {
 		z, err := jsroutes.New(routes, jsroutes.WithConfig(jsroutes.Config{
 			Only: []string{"posts.s*", "home"},
@@ -550,6 +575,14 @@ func TestBundledZiggyJSMetadataAndNodeExecution(t *testing.T) {
 	if hex.EncodeToString(sum[:]) != meta.SHA256 {
 		t.Fatalf("embedded route.umd.js SHA-256 mismatch: got %x, want %s", sum, meta.SHA256)
 	}
+	dts := jsroutes.TypeDefinitions()
+	dtsSum := sha256.Sum256([]byte(dts))
+	if hex.EncodeToString(dtsSum[:]) != meta.TypesSHA256 {
+		t.Fatalf("embedded index.d.ts SHA-256 mismatch: got %x, want %s", dtsSum, meta.TypesSHA256)
+	}
+	if len(meta.BundledDependencies) != 1 || meta.BundledDependencies[0].Name != "qs-esm" || meta.BundledDependencies[0].License != "BSD-3-Clause" {
+		t.Fatalf("unexpected bundled dependencies metadata: %+v", meta.BundledDependencies)
+	}
 
 	nodePath, err := exec.LookPath("node")
 	if err != nil {
@@ -604,5 +637,34 @@ console.log('OK');
 	}
 	if strings.TrimSpace(string(out)) != "OK" {
 		t.Fatalf("unexpected node output: %q", out)
+	}
+}
+
+func TestRouteDeduplicationRegularFallbackRegularNoDuplicateKeys(t *testing.T) {
+	t.Parallel()
+
+	routes := []jsroutes.Route{
+		{Name: "dup", URI: "v1", Methods: []string{"GET", "HEAD"}},
+		{Name: "other", URI: "other", Methods: []string{"GET", "HEAD"}},
+		{Name: "dup", URI: "{fallbackPlaceholder}", Methods: []string{"GET", "HEAD"}, IsFallback: true},
+		{Name: "dup", URI: "v3", Methods: []string{"GET", "HEAD"}},
+	}
+
+	z, err := jsroutes.New(routes, jsroutes.WithConfig(jsroutes.Config{URL: "https://example.test"}))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if got := routeNames(z.Routes()); !slices.Equal(got, []string{"other", "dup"}) {
+		t.Fatalf("route names = %v, want [other dup]", got)
+	}
+	raw, err := z.ToJSON()
+	if err != nil {
+		t.Fatalf("ToJSON: %v", err)
+	}
+	if strings.Count(raw, `"dup":`) != 1 {
+		t.Fatalf("duplicate JSON key emitted for dup: %s", raw)
+	}
+	if !strings.Contains(raw, `"uri":"v3"`) {
+		t.Fatalf("expected winning v3 definition: %s", raw)
 	}
 }
