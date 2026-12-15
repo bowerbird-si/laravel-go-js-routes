@@ -1,4 +1,9 @@
-// Package jsroutes is a Go port of tightenco/ziggy: export named Laravel routes and the route() helper to JavaScript. Community package, not affiliated with Laravel.
+// Package jsroutes is a Go port of tightenco/ziggy (v2.7.0): it exports named
+// Laravel routes, route filtering, HTML <script> and JSON tags, TypeScript
+// declarations, and the unmodified ziggy-js route() helper for JavaScript.
 //
-// Upstream: https://github.com/tighten/ziggy
+// This root package is framework-free and depends only on the Go standard
+// library. For Laravel for Go route table introspection and the ziggy:generate
+// command, use subpackage laraveljsroutes. For the goblade @routes directive,
+// use subpackage bladejsroutes.
 package jsroutes

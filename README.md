@@ -66,10 +66,13 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-js-routes/blob/main/d
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-2 tests · 0 PHP fixtures (counted by `kit readme`)
+18 tests · 0 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-rust-js-routes`](https://github.com/bowerbird-si/laravel-rust-js-routes): the Rust version of this package.
 <!-- /kit:related -->
 
 ## Contributing

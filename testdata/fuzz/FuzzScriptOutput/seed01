@@ -1,0 +1,6 @@
+go test fuzz v1
+string("evil")
+string("a/</script><script>alert(1)</script>")
+string("https://example.test/<!--")
+string("\u2028\u2029")
+string("nonce-1")
