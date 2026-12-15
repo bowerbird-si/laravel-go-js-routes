@@ -37,7 +37,7 @@ SOFTWARE.
 
 --------------------------------------------------------------------------------
 qs-esm v8.0.2 (bundled inside dist/route.umd.js)
-https://github.com/ljharb/qs
+https://github.com/payloadcms/qs-esm
 Licence: BSD-3-Clause
 
 BSD 3-Clause License
@@ -60,7 +60,7 @@ modification, are permitted provided that the following conditions are met:
    this software without specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO THE
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
 IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
 DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
 FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL

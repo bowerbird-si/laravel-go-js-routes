@@ -228,7 +228,7 @@ func (p packageRegistration) Register(app *laravel.Registrar) error {
 	app.ViewFuncs(func(_ context.Context) template.FuncMap {
 		gen := (*jsroutes.BladeRouteGenerator)(nil)
 		return template.FuncMap{
-			"routes": func(args ...string) (template.HTML, error) {
+			"routes": func(args ...any) (template.HTML, error) {
 				if gen == nil {
 					var gErr error
 					gen, gErr = svc.BladeRouteGenerator()
@@ -237,11 +237,27 @@ func (p packageRegistration) Register(app *laravel.Registrar) error {
 					}
 				}
 				var gOpts jsroutes.GenerateOptions
-				if len(args) > 0 && args[0] != "" {
-					gOpts.Groups = splitCSV(args[0])
+				if len(args) > 2 {
+					return "", errors.New("laraveljsroutes: routes helper expects at most 2 arguments (group, nonce)")
 				}
-				if len(args) > 1 {
-					gOpts.Nonce = args[1]
+				if len(args) > 0 && args[0] != nil {
+					groupArg, ok := args[0].(string)
+					if !ok {
+						return "", errors.New("laraveljsroutes: routes helper group argument must be a string or nil")
+					}
+					gOpts.HasGroups = true
+					groups := splitCSV(groupArg)
+					if len(groups) == 0 {
+						return "", fmt.Errorf("%w: empty group name", jsroutes.ErrUnknownGroup)
+					}
+					gOpts.Groups = groups
+				}
+				if len(args) > 1 && args[1] != nil {
+					nonceArg, ok := args[1].(string)
+					if !ok {
+						return "", errors.New("laraveljsroutes: routes helper nonce argument must be a string or nil")
+					}
+					gOpts.Nonce = nonceArg
 				}
 				html, gErr := gen.Generate(gOpts)
 				if gErr != nil {

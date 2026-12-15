@@ -106,7 +106,7 @@ sure, open an issue first.
 
 Based on [tightenco/ziggy](https://github.com/tighten/ziggy) v2.7.0 (MIT) and bundles the unmodified
 [`ziggy-js`](https://github.com/tighten/ziggy) v2.7.0 runtime (`dist/route.umd.js`, which bundles
-[`qs-esm`](https://github.com/ljharb/qs) v8.0.2 under BSD-3-Clause) and TypeScript definitions
+[`qs-esm`](https://github.com/payloadcms/qs-esm) v8.0.2 under BSD-3-Clause) and TypeScript definitions
 (`src/js/index.d.ts`) via `scripts/sync-ziggy-js.py`. Frontend projects using a bundler can also install
 `ziggy-js` directly via npm (`npm install ziggy-js`) or read the embedded definitions from
 `jsroutes.TypeDefinitions()`. All third-party licence notices are in [NOTICE](NOTICE).

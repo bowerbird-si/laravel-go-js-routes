@@ -241,12 +241,18 @@ func normalizeRoute(r Route, cfg Config) (RouteEntry, error) {
 		return RouteEntry{}, fmt.Errorf("%w: route %q has invalid UTF-8 in URI or domain", ErrInvalidRouteName, r.Name)
 	}
 
-	domain, domainParams, domainBindings := parseTemplate(r.Domain)
+	domain, domainParams, domainBindings, err := parseTemplate(r.Domain)
+	if err != nil {
+		return RouteEntry{}, fmt.Errorf("%w: invalid domain template on route %q", err, r.Name)
+	}
 	rawURI := strings.Trim(r.URI, "/")
 	if rawURI == "" {
 		rawURI = "/"
 	}
-	uri, uriParams, uriBindings := parseTemplate(rawURI)
+	uri, uriParams, uriBindings, err := parseTemplate(rawURI)
+	if err != nil {
+		return RouteEntry{}, fmt.Errorf("%w: invalid URI template on route %q", err, r.Name)
+	}
 
 	// Always validate template-extracted parameters (domain and URI) even when
 	// r.Parameters is supplied explicitly, since ziggy-js independently parses
@@ -335,9 +341,12 @@ func normalizeRoute(r Route, cfg Config) (RouteEntry, error) {
 
 // parseTemplate strips inline binding suffixes ("{comment:uuid}" -> "{comment}")
 // and extracts parameter names (stripping trailing '?') and inline bindings.
-func parseTemplate(tmpl string) (normalized string, params []string, bindings map[string]string) {
-	if !strings.ContainsRune(tmpl, '{') {
-		return tmpl, nil, nil
+// Malformed, unclosed, stray, empty, or nested brace placeholders are rejected
+// with ErrInvalidRouteName so templates cannot be interpreted differently by
+// ziggy-js in the browser.
+func parseTemplate(tmpl string) (normalized string, params []string, bindings map[string]string, err error) {
+	if !strings.ContainsAny(tmpl, "{}") {
+		return tmpl, nil, nil, nil
 	}
 
 	var b strings.Builder
@@ -345,22 +354,25 @@ func parseTemplate(tmpl string) (normalized string, params []string, bindings ma
 
 	i := 0
 	for i < len(tmpl) {
-		if tmpl[i] != '{' {
-			b.WriteByte(tmpl[i])
-			i++
-			continue
-		}
-		closeIdx := strings.IndexByte(tmpl[i+1:], '}')
-		if closeIdx == -1 {
-			b.WriteString(tmpl[i:])
-			break
-		}
-		inner := tmpl[i+1 : i+1+closeIdx]
-		optional := strings.HasSuffix(inner, "?")
-		core := strings.TrimSuffix(inner, "?")
-		name, field, hasField := strings.Cut(core, ":")
+		switch tmpl[i] {
+		case '}':
+			return "", nil, nil, fmt.Errorf("%w: unmatched '}' in %q", ErrInvalidRouteName, tmpl)
+		case '{':
+			closeIdx := strings.IndexByte(tmpl[i+1:], '}')
+			if closeIdx == -1 {
+				return "", nil, nil, fmt.Errorf("%w: unclosed '{' in %q", ErrInvalidRouteName, tmpl)
+			}
+			inner := tmpl[i+1 : i+1+closeIdx]
+			if strings.ContainsRune(inner, '{') {
+				return "", nil, nil, fmt.Errorf("%w: nested '{' in placeholder %q", ErrInvalidRouteName, tmpl)
+			}
+			optional := strings.HasSuffix(inner, "?")
+			core := strings.TrimSuffix(inner, "?")
+			name, field, hasField := strings.Cut(core, ":")
+			if name == "" {
+				return "", nil, nil, fmt.Errorf("%w: empty placeholder in %q", ErrInvalidRouteName, tmpl)
+			}
 
-		if name != "" {
 			params = append(params, name)
 			if hasField && field != "" {
 				if bindings == nil {
@@ -374,11 +386,12 @@ func parseTemplate(tmpl string) (normalized string, params []string, bindings ma
 				b.WriteByte('?')
 			}
 			b.WriteByte('}')
-		} else {
-			b.WriteString(tmpl[i : i+1+closeIdx+1])
+			i = i + 1 + closeIdx + 1
+		default:
+			b.WriteByte(tmpl[i])
+			i++
 		}
-		i = i + 1 + closeIdx + 1
 	}
 
-	return b.String(), params, bindings
+	return b.String(), params, bindings, nil
 }

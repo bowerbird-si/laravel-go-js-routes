@@ -9,9 +9,10 @@ import (
 
 // ValidateNonce checks that nonce is safe to place in an HTML script nonce="..."
 // attribute. An empty string is valid (meaning no nonce attribute is emitted).
-// Non-empty nonces must consist exclusively of ASCII CSP3 base64 / base64url
-// token characters ([A-Za-z0-9+/=_-]), rejecting all whitespace (including
-// Unicode whitespace), C0/C1 control characters, and HTML metacharacters.
+// Non-empty nonces must match the CSP3 base64 / base64url token grammar: one or
+// more ASCII [A-Za-z0-9+/_-] characters followed by at most two trailing '='
+// padding characters. All whitespace (including Unicode whitespace), C0/C1
+// control characters, invalid UTF-8, and HTML metacharacters are rejected.
 func ValidateNonce(nonce string) error {
 	if nonce == "" {
 		return nil
@@ -19,15 +20,31 @@ func ValidateNonce(nonce string) error {
 	if !utf8.ValidString(nonce) {
 		return fmt.Errorf("%w: invalid UTF-8", ErrInvalidNonce)
 	}
+	padCount := 0
+	bodyCount := 0
 	for i := range len(nonce) {
 		b := nonce[i]
+		if b == '=' {
+			padCount++
+			if padCount > 2 {
+				return fmt.Errorf("%w: too many padding characters", ErrInvalidNonce)
+			}
+			continue
+		}
+		if padCount > 0 {
+			return fmt.Errorf("%w: padding character '=' only allowed at end", ErrInvalidNonce)
+		}
 		if (b >= 'A' && b <= 'Z') ||
 			(b >= 'a' && b <= 'z') ||
 			(b >= '0' && b <= '9') ||
-			b == '+' || b == '/' || b == '=' || b == '_' || b == '-' {
+			b == '+' || b == '/' || b == '_' || b == '-' {
+			bodyCount++
 			continue
 		}
 		return fmt.Errorf("%w: contains disallowed character %q", ErrInvalidNonce, b)
+	}
+	if bodyCount == 0 {
+		return fmt.Errorf("%w: empty nonce body", ErrInvalidNonce)
 	}
 	return nil
 }

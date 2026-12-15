@@ -37,7 +37,7 @@ BUNDLED_DEPENDENCIES = [
         "name": "qs-esm",
         "version": "8.0.2",
         "license": "BSD-3-Clause",
-        "url": "https://github.com/ljharb/qs",
+        "url": "https://github.com/payloadcms/qs-esm",
     }
 ]
 

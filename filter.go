@@ -9,9 +9,9 @@ import (
 // wildcard rules: '*' matches zero or more bytes (including '.', '/', and
 // newlines), and every other byte matches literally.
 //
-// Matching splits on '*' and scans segments left-to-right using strings.Index,
-// guaranteeing O(len(pattern) + len(name)) worst-case time and zero
-// regular-expression backtracking.
+// Matching splits on '*' and scans segments left-to-right using KMP
+// (Knuth-Morris-Pratt), guaranteeing O(len(pattern) + len(name)) worst-case
+// time and zero regular-expression backtracking.
 func MatchPattern(pattern, name string) bool {
 	if pattern == name {
 		return true
@@ -57,13 +57,59 @@ func MatchPattern(pattern, name string) bool {
 		if seg == "" {
 			continue
 		}
-		idx := strings.Index(middle, seg)
+		idx := kmpIndex(middle, seg)
 		if idx == -1 {
 			return false
 		}
 		middle = middle[idx+len(seg):]
 	}
 	return true
+}
+
+// kmpIndex returns the index of the first instance of needle in haystack, or
+// -1 if needle is not present, in strict O(len(haystack) + len(needle))
+// worst-case time.
+func kmpIndex(haystack, needle string) int {
+	m := len(needle)
+	if m == 0 {
+		return 0
+	}
+	n := len(haystack)
+	if m > n {
+		return -1
+	}
+	if m == 1 {
+		return strings.IndexByte(haystack, needle[0])
+	}
+
+	lps := make([]int, m)
+	for i, length := 1, 0; i < m; {
+		if needle[i] == needle[length] {
+			length++
+			lps[i] = length
+			i++
+		} else if length > 0 {
+			length = lps[length-1]
+		} else {
+			lps[i] = 0
+			i++
+		}
+	}
+
+	for i, j := 0, 0; i < n; {
+		if haystack[i] == needle[j] {
+			i++
+			j++
+			if j == m {
+				return i - m
+			}
+		} else if j > 0 {
+			j = lps[j-1]
+		} else {
+			i++
+		}
+	}
+	return -1
 }
 
 func matchAny(patterns []string, name string) bool {

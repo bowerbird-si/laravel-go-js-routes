@@ -114,6 +114,10 @@ func TestCSPNonceValidation(t *testing.T) {
 		"abc\u00a0def", // Unicode NBSP
 		"abc\u0085def", // C1 control NEL
 		"abc:def",
+		"=",
+		"==",
+		"abc===",
+		"a=bc",
 		string([]byte{0xff, 0xfe}),
 	}
 	for _, nonce := range badNonces {
@@ -233,6 +237,32 @@ func TestFailClosedFilteringNeverLeaksExcludedRoutes(t *testing.T) {
 		t.Fatalf("empty group name = %v, want ErrUnknownGroup", err)
 	}
 
+	// Non-nil empty Groups slice in BladeRouteGenerator and GenerateFiles matches 0 routes.
+	gen := jsroutes.NewBladeRouteGenerator(routes, jsroutes.Config{
+		URL:               "https://example.test",
+		SkipRouteFunction: true,
+		Groups:            map[string][]string{"public": {"home"}},
+	})
+	emptyGenHTML, err := gen.Generate(jsroutes.GenerateOptions{Groups: []string{}})
+	if err != nil {
+		t.Fatalf("Generate empty Groups: %v", err)
+	}
+	if !strings.Contains(emptyGenHTML, `"routes":{}`) {
+		t.Fatalf("Generate with empty Groups widened routes: %s", emptyGenHTML)
+	}
+	emptyDir := t.TempDir()
+	resEmpty, err := jsroutes.GenerateFiles(emptyDir, routes, jsroutes.Config{
+		URL:    "https://example.test",
+		Groups: map[string][]string{"public": {"home"}},
+	}, jsroutes.GenerateFilesOptions{Groups: []string{}})
+	if err != nil {
+		t.Fatalf("GenerateFiles empty Groups: %v", err)
+	}
+	emptyJS, _ := os.ReadFile(resEmpty.JSPath)
+	if !strings.Contains(string(emptyJS), `"routes":{}`) {
+		t.Fatalf("GenerateFiles with empty Groups widened routes: %s", emptyJS)
+	}
+
 	// GenerateFiles with both Only and Except fails closed.
 	if _, err := jsroutes.GenerateFiles(t.TempDir(), routes, jsroutes.Config{}, jsroutes.GenerateFilesOptions{
 		Only:   []string{"home"},
@@ -276,6 +306,15 @@ func TestPrototypePollutionKeysRejected(t *testing.T) {
 			{Name: "ok", URI: "x", Methods: []string{"GET"}},
 		}, jsroutes.WithDefaults(map[string]string{key: "val"})); !errors.Is(err, jsroutes.ErrInvalidRouteName) {
 			t.Errorf("default key %q = %v, want ErrInvalidRouteName", key, err)
+		}
+	}
+
+	// Malformed or nested brace placeholders are rejected.
+	for _, badURI := range []string{"posts/{{__proto__}}", "posts/{unclosed", "posts/stray}", "posts/{}"} {
+		if _, err := jsroutes.New([]jsroutes.Route{
+			{Name: "ok", URI: badURI, Methods: []string{"GET"}},
+		}); !errors.Is(err, jsroutes.ErrInvalidRouteName) {
+			t.Errorf("malformed URI %q = %v, want ErrInvalidRouteName", badURI, err)
 		}
 	}
 }
@@ -479,5 +518,50 @@ func TestGenerateFilesCollisionAndFormatterErrorLeaveDiskClean(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(base, "resources", "js", "atomic.js")); !os.IsNotExist(statErr) {
 		t.Fatalf("JS file should not exist after failed types formatting: statErr=%v", statErr)
+	}
+
+	// Confined mode: existing out.js survives untouched when TypesPath is an existing directory.
+	existingJS := filepath.Join(base, "resources", "js", "keep.js")
+	if err := os.MkdirAll(filepath.Dir(existingJS), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingJS, []byte("// original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	typesDir := filepath.Join(base, "resources", "js", "isdir.d.ts")
+	if err := os.MkdirAll(typesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jsroutes.GenerateFiles(base, routes, jsroutes.Config{URL: "https://example.test"}, jsroutes.GenerateFilesOptions{
+		Path:      "resources/js/keep.js",
+		TypesPath: "resources/js/isdir.d.ts",
+	}); !errors.Is(err, jsroutes.ErrInvalidPath) {
+		t.Fatalf("types dir target = %v, want ErrInvalidPath", err)
+	}
+	after, err := os.ReadFile(existingJS)
+	if err != nil {
+		t.Fatalf("read existingJS: %v", err)
+	}
+	if string(after) != "// original\n" {
+		t.Fatalf("existing JS file was modified after failed TypesPath check: %q", after)
+	}
+
+	// Realpath mode: symlinked parent directory aliasing JS and Types destinations is rejected.
+	realDir := filepath.Join(base, "realdir")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	aliasDir := filepath.Join(base, "aliasdir")
+	if err := os.Symlink(realDir, aliasDir); err == nil {
+		if _, err := jsroutes.GenerateFiles(base, routes, jsroutes.Config{URL: "https://example.test"}, jsroutes.GenerateFilesOptions{
+			Path:      filepath.Join(realDir, "shared.js"),
+			TypesPath: filepath.Join(aliasDir, "shared.js"),
+			Realpath:  true,
+		}); !errors.Is(err, jsroutes.ErrInvalidPath) {
+			t.Fatalf("realpath symlink parent collision = %v, want ErrInvalidPath", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(realDir, "shared.js")); !os.IsNotExist(statErr) {
+			t.Fatalf("shared.js should not exist after rejected collision: %v", statErr)
+		}
 	}
 }

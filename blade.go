@@ -62,7 +62,7 @@ func NewBladeRouteGenerator(routes []Route, cfg Config) *BladeRouteGenerator {
 // Generate renders the HTML <script> tag for opts.
 func (g *BladeRouteGenerator) Generate(opts GenerateOptions) (string, error) {
 	zOpts := []Option{WithConfig(g.cfg)}
-	if opts.HasGroups || len(opts.Groups) > 0 {
+	if opts.HasGroups || opts.Groups != nil {
 		zOpts = append(zOpts, WithGroups(opts.Groups...))
 	}
 	if opts.URL != "" {

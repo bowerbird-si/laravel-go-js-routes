@@ -41,6 +41,7 @@ type GenerateFilesOptions struct {
 	URL string
 
 	// Groups restricts output to one or more named groups (matching `--group`).
+	// A nil slice means unset; a non-nil empty slice matches zero routes.
 	Groups []string
 
 	// HasGroups marks an explicit group selector even when Groups is empty, so
@@ -70,9 +71,10 @@ type GenerateResult struct {
 // GenerateFiles writes Ziggy's JavaScript and/or TypeScript declaration files,
 // matching Tighten\Ziggy\CommandRouteGenerator.
 //
-// Both destination paths and formatted contents are validated and rendered in
-// memory before any file is written, and destination collisions between the JS
-// and TypeScript outputs are rejected with ErrInvalidPath.
+// Both destination paths, parent directories, leaf targets, and formatted
+// contents are validated and staged before either destination is replaced, and
+// destination collisions (including through aliased/symlinked parent
+// directories in Realpath mode) are rejected with ErrInvalidPath.
 //
 // When opts.Realpath is false, output paths are resolved relative to baseDir
 // and confined using os.Root, stepping directory handles component-by-component
@@ -90,7 +92,7 @@ func GenerateFiles(baseDir string, routes []Route, cfg Config, opts GenerateFile
 	if opts.URL != "" {
 		zOpts = append(zOpts, WithURL(opts.URL))
 	}
-	if opts.HasGroups || len(opts.Groups) > 0 {
+	if opts.HasGroups || opts.Groups != nil {
 		zOpts = append(zOpts, WithGroups(opts.Groups...))
 	}
 	if hasExcept {
@@ -141,6 +143,66 @@ func GenerateFiles(baseDir string, routes []Route, cfg Config, opts GenerateFile
 		return generateFilesConfined(baseDir, cfg, opts, rawPath, wantJS, jsContent, wantTypes, typesContent)
 	}
 	return generateFilesRealpath(cfg, opts, rawPath, wantJS, jsContent, wantTypes, typesContent)
+}
+
+type stagedConfinedWrite struct {
+	dir    *os.Root
+	tmp    string
+	leaf   string
+	result string
+}
+
+func (s *stagedConfinedWrite) cleanup() {
+	if s == nil || s.dir == nil {
+		return
+	}
+	if s.tmp != "" {
+		_ = s.dir.Remove(s.tmp)
+		s.tmp = ""
+	}
+	_ = s.dir.Close()
+	s.dir = nil
+}
+
+func stageConfinedWrite(root *os.Root, absBase, relPath, body string) (*stagedConfinedWrite, error) {
+	dir, err := openConfinedDir(root, filepath.Dir(relPath))
+	if err != nil {
+		return nil, err
+	}
+	base := filepath.Base(relPath)
+	if info, err := dir.Lstat(base); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			_ = dir.Close()
+			return nil, fmt.Errorf("%w: symbolic link at %q", ErrPathTraversal, relPath)
+		}
+		if info.IsDir() {
+			_ = dir.Close()
+			return nil, fmt.Errorf("%w: %q is a directory", ErrInvalidPath, relPath)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		_ = dir.Close()
+		return nil, err
+	}
+
+	tmp := ".ziggy-" + rand.Text() + ".tmp"
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	_, writeErr := f.WriteString(body)
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		_ = dir.Remove(tmp)
+		_ = dir.Close()
+		return nil, err
+	}
+
+	return &stagedConfinedWrite{
+		dir:    dir,
+		tmp:    tmp,
+		leaf:   base,
+		result: filepath.Join(absBase, relPath),
+	}, nil
 }
 
 func generateFilesConfined(baseDir string, cfg Config, opts GenerateFilesOptions, rawPath string, wantJS bool, jsContent string, wantTypes bool, typesContent string) (GenerateResult, error) {
@@ -198,21 +260,98 @@ func generateFilesConfined(baseDir string, cfg Config, opts GenerateFilesOptions
 		return GenerateResult{}, fmt.Errorf("%w: JavaScript and TypeScript outputs resolve to the same path %q", ErrInvalidPath, jsRel)
 	}
 
-	var result GenerateResult
+	// Stage and validate BOTH destinations before replacing either file so an
+	// invalid TypeScript destination (such as a directory or symlink) leaves
+	// any existing JavaScript file untouched.
+	var stagedJS, stagedTypes *stagedConfinedWrite
+	defer func() {
+		stagedJS.cleanup()
+		stagedTypes.cleanup()
+	}()
+
 	if wantJS {
-		if err := atomicWriteConfined(root, jsRel, jsContent); err != nil {
+		stagedJS, err = stageConfinedWrite(root, absBase, jsRel, jsContent)
+		if err != nil {
 			return GenerateResult{}, err
 		}
-		result.JSPath = filepath.Join(absBase, jsRel)
 	}
 	if wantTypes {
-		if err := atomicWriteConfined(root, typesRel, typesContent); err != nil {
+		stagedTypes, err = stageConfinedWrite(root, absBase, typesRel, typesContent)
+		if err != nil {
 			return GenerateResult{}, err
 		}
-		result.TypesPath = filepath.Join(absBase, typesRel)
+	}
+
+	var result GenerateResult
+	if stagedJS != nil {
+		if err := stagedJS.dir.Rename(stagedJS.tmp, stagedJS.leaf); err != nil {
+			return GenerateResult{}, err
+		}
+		stagedJS.tmp = ""
+		result.JSPath = stagedJS.result
+	}
+	if stagedTypes != nil {
+		if err := stagedTypes.dir.Rename(stagedTypes.tmp, stagedTypes.leaf); err != nil {
+			return GenerateResult{}, err
+		}
+		stagedTypes.tmp = ""
+		result.TypesPath = stagedTypes.result
 	}
 
 	return result, nil
+}
+
+type stagedDirectWrite struct {
+	tmp          string
+	target       string
+	resolvedPath string
+}
+
+func (s *stagedDirectWrite) cleanup() {
+	if s == nil || s.tmp == "" {
+		return
+	}
+	_ = os.Remove(s.tmp)
+	s.tmp = ""
+}
+
+func resolveDirectTarget(targetPath string) (string, error) {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	resolvedTarget := filepath.Join(resolvedDir, filepath.Base(targetPath))
+	if info, err := os.Stat(resolvedTarget); err == nil {
+		if info.IsDir() {
+			return "", fmt.Errorf("%w: %q is a directory", ErrInvalidPath, targetPath)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return resolvedTarget, nil
+}
+
+func stageDirectWrite(targetPath, resolvedTarget, body string) (*stagedDirectWrite, error) {
+	dir := filepath.Dir(resolvedTarget)
+	tmp := filepath.Join(dir, ".ziggy-"+rand.Text()+".tmp")
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	_, writeErr := f.WriteString(body)
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	return &stagedDirectWrite{
+		tmp:          tmp,
+		target:       targetPath,
+		resolvedPath: resolvedTarget,
+	}, nil
 }
 
 func generateFilesRealpath(cfg Config, opts GenerateFilesOptions, rawPath string, wantJS bool, jsContent string, wantTypes bool, typesContent string) (GenerateResult, error) {
@@ -242,26 +381,57 @@ func generateFilesRealpath(cfg Config, opts GenerateFilesOptions, rawPath string
 		}
 	}
 
-	if wantJS && wantTypes {
-		absJS, err1 := filepath.Abs(jsPath)
-		absTypes, err2 := filepath.Abs(typesPath)
-		if err1 == nil && err2 == nil && absJS == absTypes {
-			return GenerateResult{}, fmt.Errorf("%w: JavaScript and TypeScript outputs resolve to the same path %q", ErrInvalidPath, jsPath)
+	var resolvedJS, resolvedTypes string
+	var err error
+	if wantJS {
+		resolvedJS, err = resolveDirectTarget(jsPath)
+		if err != nil {
+			return GenerateResult{}, err
+		}
+	}
+	if wantTypes {
+		resolvedTypes, err = resolveDirectTarget(typesPath)
+		if err != nil {
+			return GenerateResult{}, err
+		}
+	}
+	if wantJS && wantTypes && resolvedJS == resolvedTypes {
+		return GenerateResult{}, fmt.Errorf("%w: JavaScript and TypeScript outputs resolve to the same path %q", ErrInvalidPath, resolvedJS)
+	}
+
+	var stagedJS, stagedTypes *stagedDirectWrite
+	defer func() {
+		stagedJS.cleanup()
+		stagedTypes.cleanup()
+	}()
+
+	if wantJS {
+		stagedJS, err = stageDirectWrite(jsPath, resolvedJS, jsContent)
+		if err != nil {
+			return GenerateResult{}, err
+		}
+	}
+	if wantTypes {
+		stagedTypes, err = stageDirectWrite(typesPath, resolvedTypes, typesContent)
+		if err != nil {
+			return GenerateResult{}, err
 		}
 	}
 
 	var result GenerateResult
-	if wantJS {
-		if err := atomicWriteDirect(jsPath, jsContent); err != nil {
+	if stagedJS != nil {
+		if err := os.Rename(stagedJS.tmp, stagedJS.resolvedPath); err != nil {
 			return GenerateResult{}, err
 		}
-		result.JSPath = jsPath
+		stagedJS.tmp = ""
+		result.JSPath = stagedJS.target
 	}
-	if wantTypes {
-		if err := atomicWriteDirect(typesPath, typesContent); err != nil {
+	if stagedTypes != nil {
+		if err := os.Rename(stagedTypes.tmp, stagedTypes.resolvedPath); err != nil {
 			return GenerateResult{}, err
 		}
-		result.TypesPath = typesPath
+		stagedTypes.tmp = ""
+		result.TypesPath = stagedTypes.target
 	}
 
 	return result, nil
@@ -363,56 +533,4 @@ func openConfinedDir(root *os.Root, relDir string) (*os.Root, error) {
 		cur = next
 	}
 	return cur, nil
-}
-
-func atomicWriteConfined(root *os.Root, relPath, body string) error {
-	dir, err := openConfinedDir(root, filepath.Dir(relPath))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-
-	base := filepath.Base(relPath)
-	if info, err := dir.Lstat(base); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symbolic link at %q", ErrPathTraversal, relPath)
-		}
-		if info.IsDir() {
-			return fmt.Errorf("%w: %q is a directory", ErrInvalidPath, relPath)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-
-	tmp := ".ziggy-" + rand.Text() + ".tmp"
-	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dir.Remove(tmp) }()
-
-	_, writeErr := f.WriteString(body)
-	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
-		return err
-	}
-	return dir.Rename(tmp, base)
-}
-
-func atomicWriteDirect(targetPath, body string) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp := filepath.Join(dir, ".ziggy-"+rand.Text()+".tmp")
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp) }()
-
-	_, writeErr := f.WriteString(body)
-	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp, targetPath)
 }
