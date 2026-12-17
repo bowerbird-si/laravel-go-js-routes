@@ -5,7 +5,7 @@ Install `laravel-go-js-routes` in a Go module, register the Laravel for Go packa
 ## Prerequisites
 
 - Go 1.27 or newer.
-- Optional: `go.laravel.com` v0.3.0 when using `laraveljsroutes`, and [`goblade`](https://oss.bowerbird.si/goblade/) when using `bladejsroutes`.
+- Optional: `go.laravel.com` v0.4.0 when using `laraveljsroutes`, and [`goblade`](https://oss.bowerbird.si/goblade/) when using `bladejsroutes`.
 
 ## Install
 
